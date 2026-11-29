@@ -12,7 +12,18 @@ def main():
     report.add_argument("run_dir")
     report.add_argument("--out", help="where to write the tables (default: the run directory)")
     report.add_argument("--skip", type=int, default=2, help="warm-up training steps to leave out of the profile")
+    gate = commands.add_parser("gate", help="judge an optimised run against its paired baseline run")
+    gate.add_argument("before")
+    gate.add_argument("after")
     args, overrides = parser.parse_known_args()
+
+    if args.command == "gate":
+        if overrides:
+            parser.error(f"unrecognized arguments: {' '.join(overrides)}")
+        from capstan import report as reporting
+
+        print(reporting.gate(args.before, args.after), end="")
+        return
 
     if args.command == "report":
         if overrides:

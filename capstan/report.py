@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from capstan.drift import MAX_OVER_FRACTION, RATIO_TOL, drift_stats
+from capstan.drift import GATE_P, MAX_OVER_FRACTION, RATIO_TOL, drift_stats, not_worse
 
 TRAINER_PHASES = ["rollout", "reward", "recompute", "update", "sync"]
 ROLLOUT_PARTS = {
@@ -62,24 +62,40 @@ def profile(run, skip):
     return "\n".join(out) + "\n"
 
 
-def drift(run):
+def _logprobs(run):
     by_step = defaultdict(list)
-    for f in run.glob("logprobs_step*_pid*.npz"):
+    for f in Path(run).glob("logprobs_step*_pid*.npz"):
         by_step[int(re.search(r"step(\d+)", f.name)[1])].append(np.load(f))
     if not by_step:
         raise SystemExit(f"no log-prob files in {run}")
+    return by_step
 
-    def stats(arrays):
-        return drift_stats(
-            np.concatenate([a["rollout"] for a in arrays]), np.concatenate([a["trainer"] for a in arrays])
-        )
+
+def _stats(arrays):
+    return drift_stats(np.concatenate([a["rollout"] for a in arrays]), np.concatenate([a["trainer"] for a in arrays]))
+
+
+def gate(before, after):
+    b, a = (_stats([x for xs in _logprobs(run).values() for x in xs]) for run in (before, after))
+    g = not_worse(b, a)
+    verdict = "passed" if g["passed"] else "failed"
+    return (
+        f"Baseline gate, fixed on Nov 29, 2026: the optimised run fails only if it has significantly more "
+        f"entries over {RATIO_TOL:g} than its paired baseline (one-sided two-proportion z-test, p < {GATE_P:g}). "
+        f"This run {verdict}: {b['over_tol']} of {b['n']} → {a['over_tol']} of {a['n']} over, "
+        f"z = {g['z']:.2f}, p = {g['p']:.3g}.\n"
+    )
+
+
+def drift(run):
+    by_step = _logprobs(run)
 
     def row(label, s):
         ratios = f"{s['ratio_p50']:.6f}", f"{s['ratio_p99']:.6f}"
         return [label, s["n"], f"{s['mean_abs']:.3g}", f"{s['max_abs']:.3g}", *ratios, s["over_tol"]]
 
-    rows = [row(step, stats(by_step[step])) for step in sorted(by_step)]
-    overall = stats([a for arrays in by_step.values() for a in arrays])
+    rows = [row(step, _stats(by_step[step])) for step in sorted(by_step)]
+    overall = _stats([a for arrays in by_step.values() for a in arrays])
     rows.append(row("all", overall))
     verdict = "passed" if overall["passed"] else "failed"
     out = [
