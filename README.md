@@ -27,30 +27,30 @@ Baseline it builds on: verl-omni, Flow-GRPO / MixGRPO, Qwen-Image, OCR LoRA reci
 Run it. The steps are manual because installing verl-omni and downloading the models depend on the machine.
 
 1. Install verl-omni at commit `81f3b65` with its [installation guide](https://github.com/verl-project/verl-omni/blob/main/docs/start/install.md), plus `uv pip install -e ".[ocr]"`, and build the OCR dataset into `$WORKSPACE/data/ocr/qwen_image/` with its `examples/flowgrpo_trainer/data_process/qwenimage_ocr.py`.
-2. Clone Capstan (the run script lives in `bench/`) and install it into the same environment: `git clone https://github.com/Vishal-Padia/capstan && uv pip install -e capstan`. For the CLI alone, `uv pip install git+https://github.com/Vishal-Padia/capstan` works too.
+2. Clone Capstan (the run script lives in `bench/`) and install it into the same environment (Python ≥ 3.11; `uv pip` needs an active venv): `git clone https://github.com/Vishal-Padia/capstan && uv pip install -e capstan`. For the CLI alone, `uv pip install git+https://github.com/Vishal-Padia/capstan` works too.
 3. From the verl-omni repo root, run the MixGRPO recipe through Capstan. [`bench/run_mixgrpo.sh`](bench/run_mixgrpo.sh) is verl-omni's `examples/mixgrpo_trainer/qwen_image/run_qwen_image_ocr_lora_mixgrpo.sh` with three changes: it runs through `capstan run`, turns on sampler log-probs (`calculate_log_probs=True`) so the drift check has both sides, and stops after 12 steps (`STEPS=5` for the numbers below) with no checkpoints, validation or W&B.
 
 ```bash
 STEPS=5 bash /path/to/capstan/bench/run_mixgrpo.sh
 ```
 
-4. Turn the run into tables: `capstan report runs/mixgrpo`.
+4. Turn the run into tables: `capstan report runs/mixgrpo`. It leaves the first 2 training steps out of the profile as warm-up (`--skip N` to change that) and writes `profile.md` and `drift.md` into the run directory, replacing any there (`--out DIR` to write elsewhere).
 5. To judge an optimisation, record a baseline run and an optimised run on the same host, then: `capstan gate runs/before runs/after`.
 
 Recordings land in `runs/mixgrpo/`: one `phases_<pid>.jsonl` per process, and one `logprobs_step<step>_pid<pid>.npz` per training step.
 
-Or run it on [Modal](https://modal.com) without installing anything locally. [`bench/modal_app.py`](bench/modal_app.py) builds the same environment (verl-omni `81f3b65`, vllm 0.33) and keeps models, data and runs on a Modal volume named `capstan-models`:
+Or run it on [Modal](https://modal.com), without installing verl-omni or downloading models locally. You need the Modal CLI, logged in (`pip install modal && modal setup`), and a clone of this repo. [`bench/modal_app.py`](bench/modal_app.py) builds the same environment (verl-omni `81f3b65`, vllm 0.33) and keeps models, data and runs on a Modal volume named `capstan-models`, created on first use. Run `stage` once before any other job, `dry` included: every job reads the OCR dataset it builds. Both models are public, so no Hugging Face token is needed.
 
 ```bash
 modal run bench/modal_app.py::stage                                  # download Qwen-Image, Qwen3-VL-8B, build the OCR dataset
-modal run bench/modal_app.py::run --job dry                          # tiny random-weight models on one A10G; checks recording only
+modal run bench/modal_app.py::run --job dry                          # tiny random-weight models on one A10G or A10, 3 steps, ~8 min; checks recording only
 modal run bench/modal_app.py::run --job batch-invariance             # real Qwen-Image on one H100, batch 1 vs 16
 modal run bench/modal_app.py::run --job mixgrpo --name baseline      # the recipe on 4x H100
 modal run bench/modal_app.py::run --job mixgrpo-pair --name paired  # request then step mode, same 4x H100 host
 modal run bench/modal_app.py::run --job eager-pair --name eager     # step mode with and without torch.compile, same host
 ```
 
-Each run is saved under `runs/<name>` on the volume and downloaded to `logs/<name>/` (full log, timings, log-probs, reports) when it finishes; `--name` defaults to the job and a timestamp. Every run also saves `host.txt` (GPUs, driver, clocks, CPU), since hosts behind the same GPU type differ, and a before/after is only fair on one host. For a run started with `--detach`, `modal run bench/modal_app.py::fetch --name <name>` downloads it afterwards. If the local client loses its connection, Modal cancels the job; for the hour-long 4x H100 jobs on a flaky connection, `modal deploy bench/modal_app.py`, start the function with `modal.Function.from_name("capstan", "mixgrpo_pair").spawn(name, 5, "eager")` (or the job you want), and `fetch` it when it finishes. `--step-mode` on `dry` and `mixgrpo` turns on batched rollout (`step_execution=True`, `max_num_seqs=16`).
+Each run is saved under `runs/<name>` on the volume and downloaded to `logs/<name>/` (full log, timings, log-probs, reports) when it finishes; `--name` defaults to the job and a timestamp. These reports are written in the container, so you don't need Capstan installed locally to read them. The `dry` job's reports average all 3 steps (`--skip 0`); to regenerate them locally, run `capstan report logs/<name> --skip 0 --out <dir>`. Every run also saves `host.txt` (GPUs, driver, clocks, CPU), since hosts behind the same GPU type differ, and a before/after is only fair on one host. For a run started with `--detach`, `modal run bench/modal_app.py::fetch --name <name>` downloads it afterwards. If the local client loses its connection, Modal cancels the job; for the hour-long 4x H100 jobs on a flaky connection, `modal deploy bench/modal_app.py`, start the function with `modal.Function.from_name("capstan", "mixgrpo_pair").spawn(name, 5, "eager")` (or the job you want), and `fetch` it when it finishes. `--step-mode` on `dry` and `mixgrpo` turns on batched rollout (`step_execution=True`, `max_num_seqs=16`).
 
 ## Results
 

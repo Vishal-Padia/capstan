@@ -11,7 +11,9 @@ def main():
     report = commands.add_parser("report", help="write profile.md and drift.md from a recorded run")
     report.add_argument("run_dir")
     report.add_argument("--out", help="where to write the tables (default: the run directory)")
-    report.add_argument("--skip", type=int, default=2, help="warm-up training steps to leave out of the profile")
+    report.add_argument(
+        "--skip", type=int, default=2, help="warm-up training steps to leave out of the profile (default: 2)"
+    )
     gate = commands.add_parser("gate", help="judge an optimised run against its paired baseline run")
     gate.add_argument("before")
     gate.add_argument("after")
