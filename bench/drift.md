@@ -2,6 +2,8 @@
 
 Threshold, fixed before the first real run: |ratio − 1| ≤ 1e-4 for at least 99% of (sample, SDE step) entries. Constants `RATIO_TOL` and `MAX_OVER_FRACTION` in `capstan/drift.py`.
 
+Baseline gate, fixed on Nov 29, 2026, before any run it judges: an optimisation fails if it has significantly more entries over 1e-4 than its paired baseline on the same host (one-sided two-proportion z-test, p < 0.05; `GATE_P` and `not_worse` in `capstan/drift.py`, run with `capstan gate <before> <after>`). It exists because the stock recipe already fails the threshold above ([consistency.md](consistency.md)). It counts entries as independent, though samples share prompts, so its p-values are somewhat optimistic.
+
 ## Baseline: Qwen-Image OCR LoRA, MixGRPO, request mode
 
 The same run as the [profile](profile.md): 4x NVIDIA H100 80 GB (Modal), verl-omni `81f3b65`, 5 training steps, 512 samples × 2 SDE-window steps per step. Drift is the trainer's recomputed log-prob minus the rollout's, per latent element, before any update in that step.

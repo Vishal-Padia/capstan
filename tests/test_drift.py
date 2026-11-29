@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from capstan.drift import drift_stats
+from capstan.drift import drift_stats, not_worse
 
 
 def test_identical_log_probs_have_zero_drift():
@@ -35,3 +35,14 @@ def test_shape_mismatch_raises():
 def test_default_tolerance_is_the_clip_window():
     s = drift_stats([[0.0] * 200], [[0.0] * 198 + [5e-5, 2e-4]])
     assert s["over_tol"] == 1 and s["passed"]
+
+
+def test_gate_fails_only_when_significantly_worse():
+    def run(over):
+        return {"over_tol": over, "n": 5120}
+
+    assert not_worse(run(321), run(304))["passed"]
+    assert not_worse(run(340), run(105))["passed"]
+    assert not_worse(run(0), run(0))["passed"]
+    assert not not_worse(run(105), run(340))["passed"]
+    assert not not_worse(run(100), run(140))["passed"]

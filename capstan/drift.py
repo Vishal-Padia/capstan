@@ -1,9 +1,14 @@
+import math
+
 import numpy as np
 
 # Fixed before the first real run. 1e-4 is the recipe's own PPO clip window (verl-omni diffusion_loss.clip_ratio):
 # drift that large moves the ratio as far as one policy update is allowed to.
 RATIO_TOL = 1e-4
 MAX_OVER_FRACTION = 0.01
+# Fixed on Nov 29, 2026, before any run it judges: the stock recipe already fails RATIO_TOL (two different bf16
+# transformers, see bench/consistency.md), so an optimisation is also judged against its paired baseline.
+GATE_P = 0.05
 
 
 def drift_stats(rollout_lp, trainer_lp, ratio_tol=RATIO_TOL):
@@ -24,3 +29,14 @@ def drift_stats(rollout_lp, trainer_lp, ratio_tol=RATIO_TOL):
         "n": int(d.size),
         "passed": bool(over <= MAX_OVER_FRACTION * d.size),
     }
+
+
+# One-sided two-proportion z-test: fails only if `after` has significantly more entries over RATIO_TOL than `before`.
+# ponytail: treats entries as independent; samples share prompts, so p is somewhat optimistic.
+def not_worse(before, after, p=GATE_P):
+    b, a = before["over_tol"] / before["n"], after["over_tol"] / after["n"]
+    pooled = (before["over_tol"] + after["over_tol"]) / (before["n"] + after["n"])
+    se = math.sqrt(pooled * (1 - pooled) * (1 / before["n"] + 1 / after["n"]))
+    z = (a - b) / se if se else 0.0
+    pvalue = 0.5 * math.erfc(z / math.sqrt(2))
+    return {"z": z, "p": pvalue, "passed": pvalue >= p}

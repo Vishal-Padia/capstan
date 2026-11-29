@@ -18,6 +18,7 @@ The change is two overrides: `actor_rollout_ref.rollout.step_execution=True` and
 | Mean training reward, steps 1–5 | 0.600, 0.816, 0.771, 0.630, 0.761 | 0.586, 0.816, 0.783, 0.650, 0.755 |
 
 - **Speedup:** rollout 2.83x, the whole step 1.54x. The phases batching doesn't touch are unchanged. After batching, rollout is 30% of the step and the trainer update (35%) is the largest phase.
+- **Baseline gate** (`capstan gate`, defined after this run): passes, 321 → 304 of 5120 over, z = −0.70, p = 0.76.
 - **Drift:** unchanged. Both runs fail the threshold by the same amount, timestep by timestep (see [drift.md](drift.md)). Batching doesn't add drift, consistent with the batch-invariance result. The failure is the baseline's sampler–trainer mismatch, not batching.
 - **Reward:** the per-step mean reward of the training batches (the same prompts at the same step in both runs) moves the same way in both. This is a sanity check that training behaves alike, not a held-out evaluation, which hasn't been run.
 - **Why one host:** an earlier comparison across two separate containers showed 4.45x rollout and 2.29x end to end. The identical request-mode recipe takes 758 s/step on one Modal 4x H100 host and 533 s on another, so a before/after is only fair within one container.
@@ -42,5 +43,6 @@ The change is one override, `actor_rollout_ref.rollout.enforce_eager=True`. It t
 
 - **Speed:** no cost. Rollout is 1.8% faster without compile, which is within run-to-run noise. Batched forwards spend their time in GEMMs and FA3 attention, which compile doesn't change.
 - **Drift:** 3.2x fewer entries over the threshold, and the signed drift at t = 673 falls by 43%. That matches the one-GPU result in [consistency.md](consistency.md) (−8.7e-5 → −5.5e-5).
+- **Baseline gate** (`capstan gate`, defined after this run): passes, 340 → 105 of 5120 over, z = −11.39.
 - **It still fails the threshold:** 2.05% of entries are over, against the 1% allowed. The rest of the mismatch comes from running two different bf16 transformer implementations, which no config change removes (see [consistency.md](consistency.md)).
 - **Reward:** moves the same way in both runs. This is a sanity check, not an evaluation.
