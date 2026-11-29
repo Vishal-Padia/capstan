@@ -49,7 +49,7 @@ def profile(run, skip):
         if parts[k]
     ]
 
-    out = [f"# Profile\n\nMean over {n} training steps, skipping the first {skip} as warm-up.\n"]
+    out = [f"# Profile\n\nMean over {n} training step{'s' if n != 1 else ''}, skipping the first {skip} as warm-up.\n"]
     out.append(_table(["Phase", "Time per step (s)", "Share of step"], trainer_rows))
     out.append("\n## Inside rollout\n")
     if part_rows:
