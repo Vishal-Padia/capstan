@@ -20,18 +20,18 @@ This is a proof of concept on one model, one framework, one GPU configuration.
 | --- | --- | --- |
 | Profiler | Splits one MixGRPO step into rollout, reward, trainer recompute, trainer update, weight sync, and everything else, idle included. Inside rollout, splits text encoding, ODE steps, SDE-window steps and VAE decode. `capstan report` turns a recorded run into the tables. | [bench/profile.md](bench/profile.md) |
 | Numerics check | Records rollout log-probs for the SDE-window steps, recomputes them on the trainer for the same trajectory, reports the drift. Also checks whether rollout log-probs change with batch size. Pass threshold, fixed before the first real run: \|ratio − 1\| ≤ 1e-4 (dimensionless, about 1e-4 nats of per-element log-prob drift) for at least 99% of (sample, SDE step) entries. 1e-4 is the recipe's own PPO clip window (`diffusion_loss.clip_ratio`): drift that large moves the ratio as far as one policy update is allowed to. The stock recipe already fails it, because rollout and trainer run two different bf16 transformer implementations ([bench/consistency.md](bench/consistency.md)), so an optimisation is also judged against a paired baseline run on the same host. The baseline gate, fixed on Nov 29, 2026 (after the batching and eager runs below, which it was checked against afterwards): the optimisation fails if it has significantly more entries over 1e-4 than its baseline (one-sided two-proportion z-test, p < 0.05). `capstan gate <before> <after>` checks it. | [bench/drift.md](bench/drift.md) |
-| One optimisation | Chosen from the profile, not before it. Measured with the profiler, gated by the numerics check. | [bench/before_after.md](bench/before_after.md) |
+| Optimisations | Chosen from the profile, not before it. Measured with the profiler, gated by the numerics check. Two so far: batched rollout and rollout without torch.compile. | [bench/before_after.md](bench/before_after.md) |
 
 Baseline it builds on: verl-omni, Flow-GRPO / MixGRPO, Qwen-Image, OCR LoRA recipe, 10-step trajectory, 2-step SDE window, random window strategy.
 
 Run it. The steps are manual because installing verl-omni and downloading the models depend on the machine.
 
 1. Install verl-omni at commit `81f3b65` with its [installation guide](https://github.com/verl-project/verl-omni/blob/main/docs/start/install.md), plus `uv pip install -e ".[ocr]"`, and build the OCR dataset into `$WORKSPACE/data/ocr/qwen_image/` with its `examples/flowgrpo_trainer/data_process/qwenimage_ocr.py`.
-2. Install Capstan into the same environment: `uv pip install -e .`
-3. From the verl-omni repo root, run the MixGRPO recipe through Capstan. [`bench/run_mixgrpo.sh`](bench/run_mixgrpo.sh) is verl-omni's `examples/mixgrpo_trainer/qwen_image/run_qwen_image_ocr_lora_mixgrpo.sh` with three changes: it runs through `capstan run`, turns on sampler log-probs (`calculate_log_probs=True`) so the drift check has both sides, and stops after 12 steps with no checkpoints, validation or W&B.
+2. Clone Capstan (the run script lives in `bench/`) and install it into the same environment: `git clone https://github.com/Vishal-Padia/capstan && uv pip install -e capstan`. For the CLI alone, `uv pip install git+https://github.com/Vishal-Padia/capstan` works too.
+3. From the verl-omni repo root, run the MixGRPO recipe through Capstan. [`bench/run_mixgrpo.sh`](bench/run_mixgrpo.sh) is verl-omni's `examples/mixgrpo_trainer/qwen_image/run_qwen_image_ocr_lora_mixgrpo.sh` with three changes: it runs through `capstan run`, turns on sampler log-probs (`calculate_log_probs=True`) so the drift check has both sides, and stops after 12 steps (`STEPS=5` for the numbers below) with no checkpoints, validation or W&B.
 
 ```bash
-bash /path/to/capstan/bench/run_mixgrpo.sh
+STEPS=5 bash /path/to/capstan/bench/run_mixgrpo.sh
 ```
 
 4. Turn the run into tables: `capstan report runs/mixgrpo`.
@@ -50,7 +50,7 @@ modal run bench/modal_app.py::run --job mixgrpo-pair --name paired  # request th
 modal run bench/modal_app.py::run --job eager-pair --name eager     # step mode with and without torch.compile, same host
 ```
 
-Each run is saved under `runs/<name>` on the volume and downloaded to `logs/<name>/` (full log, timings, log-probs, reports) when it finishes; `--name` defaults to the job and a timestamp. Every run also saves `host.txt` (GPUs, driver, clocks, CPU), since hosts behind the same GPU type differ, and a before/after is only fair on one host. For a run started with `--detach`, `modal run bench/modal_app.py::fetch --name <name>` downloads it afterwards. `--step-mode` on `dry` and `mixgrpo` turns on batched rollout (`step_execution=True`, `max_num_seqs=16`).
+Each run is saved under `runs/<name>` on the volume and downloaded to `logs/<name>/` (full log, timings, log-probs, reports) when it finishes; `--name` defaults to the job and a timestamp. Every run also saves `host.txt` (GPUs, driver, clocks, CPU), since hosts behind the same GPU type differ, and a before/after is only fair on one host. For a run started with `--detach`, `modal run bench/modal_app.py::fetch --name <name>` downloads it afterwards. If the local client loses its connection, Modal cancels the job; for the hour-long 4x H100 jobs on a flaky connection, `modal deploy bench/modal_app.py`, start the function with `modal.Function.from_name("capstan", "mixgrpo_pair").spawn(name, 5, "eager")` (or the job you want), and `fetch` it when it finishes. `--step-mode` on `dry` and `mixgrpo` turns on batched rollout (`step_execution=True`, `max_num_seqs=16`).
 
 ## Results
 
@@ -68,7 +68,7 @@ Every real run reports, in `bench/`:
 - log-prob drift between BF16 rollout and BF16 trainer, as mean and max per-element absolute difference
 - the importance ratio exp(trainer minus rollout) at p50 and p99, and how many entries are over the threshold
 - batch invariance: the largest drift for the same trajectory at two batch sizes
-- reward on a fixed prompt set, before and after
+- mean training reward per step, before and after (a sanity check that training behaves alike, not a held-out evaluation)
 - GPU, VRAM, card count, and the verl-omni commit
 
 Two notes on reading the numbers:
@@ -96,7 +96,7 @@ Listing something here means roadmap, not working code.
 
 ## Status and limitations
 
-Early proof of concept, single author. It has run end to end on real Qwen-Image OCR LoRA training on 4x H100 (Modal, verl-omni `81f3b65`, 5 steps) for the profile and drift above, on 1x H100 for batch invariance, and on tiny random-weight models on one A10 or A10G to check the recording. Untested: any other model, framework or GPU, full-parameter training, multi-node, and runs longer than 5 steps. Two changes have been measured, batched rollout and turning off torch.compile in rollout, each on one host pair; neither may transfer to other recipes or hardware.
+Early proof of concept, single author. It has run end to end on real Qwen-Image OCR LoRA training on 4x H100 (Modal, verl-omni `81f3b65`, 5 steps) for the profile and drift above, on 1x H100 for batch invariance and the consistency and per-block checks, and on tiny random-weight models on one A10 or A10G to check the recording. Untested: any other model, framework or GPU, full-parameter training, multi-node, runs longer than 5 steps, and reward on a held-out prompt set. The run steps have only been followed by the author. Two changes have been measured, batched rollout and turning off torch.compile in rollout, each on one host pair; neither may transfer to other recipes or hardware.
 
 ## Why build this
 
