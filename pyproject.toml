@@ -1,9 +1,14 @@
 [project]
-name = "capstan"
+name = "capstan-rl"
 version = "0.1.0"
+description = "Measure, verify, and speed up the rollout step of RL post-training for flow and diffusion models."
+readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = ["numpy"]
+
+[project.urls]
+Repository = "https://github.com/Vishal-Padia/capstan"
 
 [project.scripts]
 capstan = "capstan.cli:main"
@@ -17,6 +22,10 @@ dev = ["pytest", "ruff"]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# The distribution is capstan-rl (capstan is taken on PyPI); the import package and CLI stay capstan.
+[tool.hatch.build.targets.wheel]
+packages = ["capstan"]
 
 [tool.ruff]
 line-length = 120
