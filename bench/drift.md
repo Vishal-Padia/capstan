@@ -2,7 +2,7 @@
 
 Threshold, fixed before the first real run: |ratio − 1| ≤ 1e-4 for at least 99% of (sample, SDE step) entries. Constants `RATIO_TOL` and `MAX_OVER_FRACTION` in `capstan/drift.py`.
 
-Baseline gate, fixed on Nov 29, 2026, before any run it judges: an optimisation fails if it has significantly more entries over 1e-4 than its paired baseline on the same host (one-sided two-proportion z-test, p < 0.05; `GATE_P` and `not_worse` in `capstan/drift.py`, run with `capstan gate <before> <after>`). It exists because the stock recipe already fails the threshold above ([consistency.md](consistency.md)). It counts entries as independent, though samples share prompts, so its p-values are somewhat optimistic.
+Baseline gate, fixed on Nov 29, 2026 (after the batching and eager runs in [before_after.md](before_after.md), which it was checked against afterwards): an optimisation fails if it has significantly more entries over 1e-4 than its paired baseline on the same host (one-sided two-proportion z-test, p < 0.05; `GATE_P` and `not_worse` in `capstan/drift.py`, run with `capstan gate <before> <after>`). It exists because the stock recipe already fails the threshold above ([consistency.md](consistency.md)). It counts entries as independent, though samples share prompts, so its p-values are somewhat optimistic.
 
 ## Baseline: Qwen-Image OCR LoRA, MixGRPO, request mode
 
