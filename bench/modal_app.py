@@ -196,6 +196,69 @@ ROLLOUT_CONFIGS = {
 }
 TRAINER_BACKENDS = ["_flash_3_varlen_hub", "native"]
 
+FP8_QUANT = '{"transformer":{"method":"fp8","activation_scheme":"dynamic"}}'
+FP8_CONFIGS = {
+    "bf16-eager": ["actor_rollout_ref.rollout.enforce_eager=True"],
+    "fp8-eager": [
+        "actor_rollout_ref.rollout.enforce_eager=True",
+        f"+actor_rollout_ref.rollout.engine_kwargs.vllm_omni.diffusion_quantization_config='{FP8_QUANT}'",
+    ],
+    "fp8-compile": [
+        f"+actor_rollout_ref.rollout.engine_kwargs.vllm_omni.diffusion_quantization_config='{FP8_QUANT}'",
+    ],
+}
+
+# Workaround for upstream vllm-omni bug in DiffusersPipelineLoader._init_from_load_format:
+# custom_pipeline builds the model on CPU (so online-FP8 linear weights start on meta with restore_device=cpu)
+# and then calls model.to(target_device), crashing with "Cannot copy out of meta tensor".
+CUSTOM_PIPELINE_ONLINE_QUANT_PATCH = """
+from capstan.adapters import when_imported, wrap
+
+
+def _patch(mod):
+    def make(orig):
+        def _init_from_load_format(
+            self, load_format, target_device, custom_pipeline_name=None, is_hsdp=False, backbone_meta=False
+        ):
+            if load_format != "custom_pipeline" or self.quant_config is None:
+                return orig(self, load_format, target_device, custom_pipeline_name, is_hsdp, backbone_meta)
+            model_cls = mod._resolve_custom_pipeline_cls(custom_pipeline_name)
+            with mod.set_current_diffusion_config(self.od_config):
+                model = model_cls(od_config=self.od_config)
+            if target_device.type != "cpu":
+                if self._has_online_quant(model):
+                    from vllm.model_executor.model_loader.reload.layerwise import get_layerwise_info
+
+                    for m in model.modules():
+                        if getattr(getattr(m, "quant_method", None), "uses_meta_device", False):
+                            get_layerwise_info(m).restore_device = target_device
+                    model._apply(lambda t: t if t.device.type == "meta" else t.to(target_device))
+                else:
+                    model.to(target_device)
+            mod.prepare_model_for_weight_reload(model, self.od_config, target_device)
+            return model
+
+        return _init_from_load_format
+
+    wrap(mod.DiffusersPipelineLoader, "_init_from_load_format", make)
+
+
+def _patch_scaled_mm(mod):
+    def make(orig):
+        def apply_weights(self, layer, x, bias=None):
+            if hasattr(x, "is_contiguous") and not x.is_contiguous():
+                x = x.contiguous()
+            return orig(self, layer, x, bias)
+
+        return apply_weights
+
+    wrap(mod.FP8ScaledMMLinearKernel, "apply_weights", make)
+
+
+when_imported("vllm_omni.diffusion.model_loader.diffusers_loader", _patch)
+when_imported("vllm.model_executor.kernels.linear.scaled_mm.ScaledMMLinearKernel", _patch_scaled_mm)
+"""
+
 
 # Each rollout config generates trajectories once; each trainer backend recomputes their log-probs. Outputs that
 # already exist are kept, so a rerun after a failure only redoes what is missing.
@@ -227,6 +290,52 @@ def consistency(name: str):
     (out / "consistency.md").write_text(table)
     volume.commit()
     return table
+
+
+# 1x H100 FP8 probe: measures steady-state denoising speed, drift vs BF16 diffusers trainer, and Qwen3-VL OCR quality
+# across bf16-eager, fp8-eager, and fp8-compile on one host before spending on a 4x H100 training run.
+@app.function(gpu="H100", volumes={"/vol": volume}, timeout=2 * 3600)
+def fp8_probe(name: str):
+    out = Path(f"/vol/runs/{name}")
+    scratch = Path(f"/vol/scratch/{name}")
+    scratch.mkdir(parents=True, exist_ok=True)
+    patch_dir = Path("/tmp/capstan_fp8_patch")
+    patch_dir.mkdir(parents=True, exist_ok=True)
+    (patch_dir / "sitecustomize.py").write_text(CUSTOM_PIPELINE_ONLINE_QUANT_PATCH)
+    pythonpath = f"{patch_dir}:{os.environ.get('PYTHONPATH', '')}".rstrip(":")
+    record_host(out)
+    cons = ["python", "/capstan/bench/consistency.py"]
+    probe = ["python", "/capstan/bench/fp8_probe.py"]
+    pairs = []
+    for config, overrides in FP8_CONFIGS.items():
+        traj = scratch / f"{config}.pt"
+        phases = out / f"{config}_phases"
+        if not traj.exists():
+            log(f"rollout: {config}")
+            phases.mkdir(parents=True, exist_ok=True)
+            cmd = [*cons, "generate", "--model", "/vol/Qwen-Image", "--out", str(traj), *overrides]
+            env = {**os.environ, "CAPSTAN_OUT": str(phases), "PYTHONPATH": pythonpath}
+            stream(cmd, out / f"{config}_rollout.log", cwd="/verl-omni", env=env)
+            subprocess.run(["ray", "stop", "--force"], capture_output=True)
+            volume.commit()
+        result = out / f"{config}.npz"
+        if not result.exists():
+            log(f"trainer recompute: {config} -> _flash_3_varlen_hub")
+            cmd = [*cons, "recompute", "--model", "/vol/Qwen-Image", "--traj", str(traj)]
+            cmd += ["--attn-backend", "_flash_3_varlen_hub", "--out", str(result)]
+            stream(cmd, out / f"{config}_recompute.log", cwd="/verl-omni")
+            volume.commit()
+        pairs.append(f"{config}={traj}")
+    if not (out / "quality.json").exists():
+        log("scoring generated images with Qwen3-VL-8B OCR reward")
+        cmd = [*probe, "ocr", "--reward-model", "/vol/Qwen3-VL-8B-Instruct", "--out", str(out), *pairs]
+        stream(cmd, out / "ocr.log", cwd="/verl-omni")
+        volume.commit()
+    cmd = [*probe, "summary", "--out", str(out), *FP8_CONFIGS.keys()]
+    report = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    print(report, flush=True)
+    volume.commit()
+    return report
 
 
 BLOCK_DUMPS = {
@@ -336,6 +445,7 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "mixgrpo-pair": lambda: mixgrpo_pair.remote(name, steps),
         "eager-pair": lambda: mixgrpo_pair.remote(name, steps, "eager"),
         "consistency": lambda: consistency.remote(name),
+        "fp8-probe": lambda: fp8_probe.remote(name),
         "blocks": lambda: blocks.remote(name),
     }
     try:
