@@ -37,14 +37,13 @@ Notes on reading the numbers:
 ### Run locally
 
 1. Install `verl-omni` at commit `81f3b65` following its [install guide](https://github.com/verl-project/verl-omni/blob/main/docs/start/install.md), add `uv pip install -e ".[ocr]"`, and build the OCR dataset into `$WORKSPACE/data/ocr/qwen_image/` with its `examples/flowgrpo_trainer/data_process/qwenimage_ocr.py`.
-2. Clone Capstan and install it into the same active Python ≥ 3.11 venv:
+2. Install Capstan into the same active Python ≥ 3.11 venv:
 
 ```bash
-git clone https://github.com/Vishal-Padia/capstan
-uv pip install -e capstan
+uv pip install capstan-rl
 ```
 
-(For the CLI alone, `uv pip install capstan-rl` or `uv pip install git+https://github.com/Vishal-Padia/capstan` works once published.)
+(Or clone the repo for [`bench/run_mixgrpo.sh`](bench/run_mixgrpo.sh) and editable installs: `git clone https://github.com/Vishal-Padia/capstan && uv pip install -e capstan`.)
 
 3. From the `verl-omni` repo root, run MixGRPO through Capstan. [`bench/run_mixgrpo.sh`](bench/run_mixgrpo.sh) is `verl-omni`'s `run_qwen_image_ocr_lora_mixgrpo.sh` wrapped with `capstan run`, `calculate_log_probs=True`, and no checkpoints/validation/W&B:
 
