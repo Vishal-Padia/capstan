@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>capstan</title>
+  <meta name="description" content="Measure, verify, and speed up the rollout step of RL post-training for flow and diffusion models.">
+  <style>
+    :root {
+      --bg: #fafafa;
+      --surface: #ffffff;
+      --border: #e4e4e7;
+      --text: #18181b;
+      --muted: #52525b;
+      --subtle: #71717a;
+      --code-bg: #f4f4f5;
+      --accent: #0f766e;
+      --accent-soft: #ccfbf1;
+      --accent-text: #115e59;
+      --c-rollout: #0f766e;
+      --c-update: #3b82f6;
+      --c-reward: #d97706;
+      --c-other: #94a3b8;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0c0e;
+        --surface: #131519;
+        --border: #27272a;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --subtle: #71717a;
+        --code-bg: #18181b;
+        --accent: #2dd4bf;
+        --accent-soft: #134e4a;
+        --accent-text: #99f6e4;
+        --c-rollout: #14b8a6;
+        --c-update: #60a5fa;
+        --c-reward: #f59e0b;
+        --c-other: #64748b;
+      }
+    }
+    * { box-sizing: border-box; }
+    html { font-size: 16px; -webkit-font-smoothing: antialiased; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.65;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code, .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.875em;
+    }
+    code {
+      background: var(--code-bg);
+      padding: 0.12em 0.35em;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .wrap {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 3.5rem 1.5rem 4rem;
+    }
+    header { margin-bottom: 3rem; }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.65rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+    }
+    .tag {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.12rem 0.48rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent-text);
+    }
+    nav {
+      display: flex;
+      gap: 1.2rem;
+      font-size: 0.9rem;
+    }
+    nav a { color: var(--muted); }
+    nav a:hover { color: var(--text); }
+    .lead {
+      margin: 0 0 1.4rem;
+      color: var(--muted);
+      font-size: 1.02rem;
+    }
+    .install {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.6rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.45rem 0.65rem 0.45rem 0.85rem;
+      max-width: 100%;
+      overflow-x: auto;
+    }
+    .install code { background: none; padding: 0; white-space: nowrap; }
+    .copy-btn {
+      border: 1px solid var(--border);
+      background: var(--code-bg);
+      color: var(--muted);
+      border-radius: 4px;
+      padding: 0.18rem 0.48rem;
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    .copy-btn:hover { color: var(--text); }
+    section {
+      padding-top: 2.25rem;
+      margin-top: 2.25rem;
+      border-top: 1px solid var(--border);
+    }
+    h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.05rem;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    p { margin: 0 0 0.9rem; color: var(--muted); }
+    p strong { color: var(--text); font-weight: 600; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 0.85rem;
+      margin: 1.1rem 0 1.5rem;
+    }
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+    }
+    .stat-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 1.35rem;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.2;
+      margin-bottom: 0.3rem;
+    }
+    .stat-label {
+      font-size: 0.82rem;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .chart-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.05rem;
+      margin: 1rem 0 0.9rem;
+    }
+    .chart-head {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      font-size: 0.82rem;
+      margin-bottom: 0.65rem;
+    }
+    .chart-head strong { color: var(--text); }
+    .chart-head span { color: var(--subtle); }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.9rem;
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 0.55rem;
+    }
+    .legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
+    .dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+    .meta { font-size: 0.84rem; color: var(--subtle); }
+    ul { margin: 0 0 0.9rem; padding-left: 1.15rem; color: var(--muted); }
+    li { margin-bottom: 0.45rem; }
+    li strong { color: var(--text); font-weight: 600; }
+    .cols {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1.5rem;
+      margin-top: 0.75rem;
+    }
+    .col-title {
+      font-size: 0.85rem;
+      font-weight: 650;
+      color: var(--text);
+      margin-bottom: 0.55rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      padding-top: 1.75rem;
+      margin-top: 3rem;
+      font-size: 0.82rem;
+      color: var(--subtle);
+    }
+    footer p { font-size: 0.82rem; color: var(--subtle); margin-bottom: 0.45rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="topbar">
+        <h1>capstan <span class="tag mono">v0.1.0</span></h1>
+        <nav>
+          <a href="#results">Results</a>
+          <a href="#roadmap">Roadmap</a>
+          <a href="https://github.com/Vishal-Padia/capstan">GitHub</a>
+        </nav>
+      </div>
+      <p class="lead">
+        Measure, verify, and speed up the rollout step of RL post-training for flow and diffusion models.
+        Capstan plugs into the RL framework you already run, profiles where step time goes, and gates every rollout speedup on rollout-vs-trainer log-prob drift.
+      </p>
+      <div class="install">
+        <code id="install-cmd">uv pip install git+https://github.com/Vishal-Padia/capstan</code>
+        <button class="copy-btn" type="button" onclick="copyInstall(this)">copy</button>
+      </div>
+    </header>
+
+    <section id="results" style="margin-top: 0; padding-top: 0; border-top: none;">
+      <h2>First results</h2>
+      <p class="meta">
+        Qwen-Image OCR LoRA · MixGRPO · <code>verl-omni 81f3b65</code> · Modal H100s · paired same-host 5-step runs.
+      </p>
+
+      <div class="stats">
+        <div class="stat">
+          <div class="stat-val">2.83×</div>
+          <div class="stat-label">faster rollout with batching (295 → 104 s; 1.54× full step), drift unchanged</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val">3.2×</div>
+          <div class="stat-label">fewer drift failures with <code>enforce_eager=True</code> (6.6% → 2.05% over 1e-4), 0% speed cost</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val">1.19e-7</div>
+          <div class="stat-label">max per-element batch invariance drift (batch 1 vs 16 on 1x H100, 1 fp32 ULP)</div>
+        </div>
+      </div>
+
+      <div class="chart-box">
+        <div class="chart-head">
+          <strong>Step time: request mode vs batched step mode (max_num_seqs=16)</strong>
+          <span>4x H100 80 GB HBM3 · same host</span>
+        </div>
+        <svg viewBox="0 0 680 78" width="100%" role="img" aria-label="Paired step time: request mode 533s vs step mode 345s">
+          <text x="0" y="19" fill="currentColor" font-size="12" font-weight="600">Request</text>
+          <text x="616" y="19" fill="currentColor" font-size="12" font-family="ui-monospace, monospace">533 s</text>
+          <!-- 532.95 s -> 520 px (0.9757 px/s) from x=84 -->
+          <rect x="84" y="6" width="287.6" height="19" rx="2" fill="var(--c-rollout)"/>
+          <rect x="371.6" y="6" width="118.3" height="19" fill="var(--c-update)"/>
+          <rect x="489.9" y="6" width="70.6" height="19" fill="var(--c-reward)"/>
+          <rect x="560.5" y="6" width="43.5" height="19" rx="2" fill="var(--c-other)"/>
+          <text x="228" y="19" fill="#fff" font-size="11" text-anchor="middle" font-family="ui-monospace, monospace">295 s (55%)</text>
+
+          <text x="0" y="59" fill="currentColor" font-size="12" font-weight="600">Batched</text>
+          <text x="434" y="59" fill="currentColor" font-size="12" font-family="ui-monospace, monospace">345 s (1.54×)</text>
+          <rect x="84" y="46" width="101.8" height="19" rx="2" fill="var(--c-rollout)"/>
+          <rect x="185.8" y="46" width="117.0" height="19" fill="var(--c-update)"/>
+          <rect x="302.8" y="46" width="75.0" height="19" fill="var(--c-reward)"/>
+          <rect x="377.8" y="46" width="43.0" height="19" rx="2" fill="var(--c-other)"/>
+          <text x="135" y="59" fill="#fff" font-size="11" text-anchor="middle" font-family="ui-monospace, monospace">104 s</text>
+        </svg>
+        <div class="legend">
+          <span><i class="dot" style="background:var(--c-rollout)"></i>Rollout</span>
+          <span><i class="dot" style="background:var(--c-update)"></i>Actor update</span>
+          <span><i class="dot" style="background:var(--c-reward)"></i>Reward</span>
+          <span><i class="dot" style="background:var(--c-other)"></i>Recompute + LoRA sync</span>
+        </div>
+      </div>
+
+      <p class="meta">
+        Full tables &amp; root-cause analysis:
+        <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/profile.md">profile</a> ·
+        <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/drift.md">drift</a> ·
+        <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/before_after.md">before/after</a> ·
+        <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/consistency.md">consistency</a>.
+      </p>
+    </section>
+
+    <section id="roadmap">
+      <h2>What exists &amp; what's next</h2>
+      <div class="cols">
+        <div>
+          <div class="col-title">Shipped (v0.1.0)</div>
+          <ul>
+            <li><strong>Profiler</strong> for <code>verl-omni</code> + <code>vllm-omni</code> (per-phase step time &amp; rollout GPU split, request and step mode)</li>
+            <li><strong>Numerics check</strong>: per-element drift, batch invariance, and paired baseline gate (<code>capstan gate</code>)</li>
+            <li><strong>Upstream fix</strong> for step-mode double-rounded timesteps (<a href="https://github.com/verl-project/verl-omni/pull/907">verl-omni#907</a>)</li>
+            <li><strong>Modal runner</strong> (<code>bench/modal_app.py</code>) reproducing every number on one host</li>
+          </ul>
+        </div>
+        <div>
+          <div class="col-title">Planned (not built yet)</div>
+          <ul>
+            <li>Other diffusion/flow image and <strong>video DiTs</strong></li>
+            <li><strong>FP8</strong> (and experimental FP4) rollout paths gated by the drift check</li>
+            <li>Streaming <strong>audio / TTS</strong> and state-space models</li>
+            <li>Dedicated rollout kernels, engine, and weight sync</li>
+            <li>Adapters for <code>verl</code>, <code>prime-rl</code>, <code>SkyRL</code>, and <code>TRL</code></li>
+          </ul>
+        </div>
+      </div>
+      <p class="meta" style="margin-top: 0.75rem;">
+        <strong>Scope note:</strong> Tested only on Qwen-Image OCR LoRA (5 steps, Modal H100s). Not a new RL algorithm, not a framework replacement, and not a text-LLM inference server.
+      </p>
+    </section>
+
+    <footer>
+      <p>
+        Thanks to <a href="https://modal.com">Modal</a> for giving us a generous amount of credits to experiment and build Capstan.
+      </p>
+      <p>
+        Built on <a href="https://github.com/verl-project/verl-omni">verl-omni</a> and <a href="https://github.com/vllm-project/vllm-omni">vllm-omni</a> ·
+        <a href="https://github.com/Vishal-Padia/capstan/blob/main/LICENSE">Apache 2.0</a>
+      </p>
+    </footer>
+  </div>
+  <script>
+    function copyInstall(btn) {
+      var text = document.getElementById("install-cmd").textContent;
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(text).then(function () {
+          btn.textContent = "copied";
+          setTimeout(function () { btn.textContent = "copy"; }, 1400);
+        });
+      }
+    }
+  </script>
+</body>
+</html>
