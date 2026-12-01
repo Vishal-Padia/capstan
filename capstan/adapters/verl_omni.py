@@ -7,6 +7,7 @@ import capstan
 from capstan.adapters import when_imported, wrap
 
 TRAINER_MODULE = "verl_omni.trainer.main_diffusion"
+TRAINER_V1_MODULE = "verl_omni.trainer.main_diffusion_v1"
 
 PHASES = {
     "timing_s/step": "step",
@@ -72,10 +73,19 @@ def _ray_init(original):
     return init
 
 
-def run(overrides):
+def _trainer_module(overrides, module=None):
+    if module:
+        return module
+    if any(o.lower() == "trainer.use_v1=true" for o in overrides):
+        return TRAINER_V1_MODULE
+    return TRAINER_MODULE
+
+
+def run(overrides, module=None):
     import ray
 
+    target = _trainer_module(overrides, module)
     install()
     wrap(ray, "init", _ray_init)
-    sys.argv = [TRAINER_MODULE, *overrides]
-    runpy.run_module(TRAINER_MODULE, run_name="__main__", alter_sys=True)
+    sys.argv = [target, *overrides]
+    runpy.run_module(target, run_name="__main__", alter_sys=True)

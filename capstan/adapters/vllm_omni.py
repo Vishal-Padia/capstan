@@ -6,10 +6,10 @@ from capstan.adapters import when_imported, wrap
 
 logger = logging.getLogger("capstan")
 
-# The one name Capstan relies on: the pipeline verl-omni exports from this package (its __all__). Subclasses such as
-# the MixGRPO pipeline call into it. The scheduler is found on the pipeline instance, not by import path.
-PIPELINE_PACKAGE = "verl_omni.pipelines.qwen_image_flow_grpo"
-PIPELINE_CLASS = "QwenImagePipelineWithLogProb"
+# Hook vllm-omni's DiffusionModelRunner.load_model so any diffusion pipeline it loads (Qwen-Image, SD3.5, Flux,
+# Wan 2.2, etc.) gets timed without hardcoding model classes. The scheduler is found on the pipeline instance.
+RUNNER_MODULE = "vllm_omni.diffusion.worker.diffusion_model_runner"
+RUNNER_CLASS = "DiffusionModelRunner"
 TESTED_WITH = "verl-omni 81f3b65"
 
 # (label, CUDA event) pairs for the request this process is generating; None outside a request.
@@ -86,7 +86,11 @@ _pending = []
 
 
 def _in_sde_window(state):
-    start, end = state.sde_window
+    window = getattr(state, "sde_window", None)
+    if window is None:
+        level = getattr(state, "noise_level", 0.0) or 0.0
+        return bool((level > 0).any()) if hasattr(level, "any") else level > 0
+    start, end = window
     return start <= state.step_index < end
 
 
@@ -119,23 +123,46 @@ def _timed(part):
     return make
 
 
-def _patch_pipeline(package):
-    pipeline = getattr(package, PIPELINE_CLASS, None)
-    if pipeline is None or not hasattr(pipeline, "diffuse"):
+def _patch_pipeline(pipeline):
+    has_request = pipeline is not None and hasattr(pipeline, "forward") and hasattr(pipeline, "diffuse")
+    has_step = pipeline is not None and hasattr(pipeline, "denoise_step")
+    if not has_request and not has_step:
         # A profiler must not break training: record nothing, say why, and let capstan report flag the gap.
-        message = "%s.%s.diffuse not found; rollout split not recorded (tested with %s)"
-        logger.warning(message, PIPELINE_PACKAGE, PIPELINE_CLASS, TESTED_WITH)
+        name = f"{pipeline.__module__}.{pipeline.__qualname__}" if pipeline is not None else "None"
+        message = "%s has neither diffuse nor denoise_step; rollout split not recorded (tested with %s)"
+        logger.warning(message, name, TESTED_WITH)
         return
-    wrap(pipeline, "forward", _forward)
-    wrap(pipeline, "diffuse", _diffuse)
-    # The scheduler update between batched forwards is not timed in step mode; it is elementwise and small.
-    for name, part in [("prepare_encode", "encode"), ("denoise_step", "step"), ("post_decode", "decode")]:
-        if hasattr(pipeline, name):
-            wrap(pipeline, name, _timed(part))
+    if has_request:
+        wrap(pipeline, "forward", _forward)
+        wrap(pipeline, "diffuse", _diffuse)
+    if has_step:
+        # The scheduler update between batched forwards is not timed in step mode; it is elementwise and small.
+        for name, part in [("prepare_encode", "encode"), ("denoise_step", "step"), ("post_decode", "decode")]:
+            if hasattr(pipeline, name):
+                wrap(pipeline, name, _timed(part))
+
+
+def _load_model(original):
+    def load_model(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        pipeline = getattr(self, "pipeline", None)
+        _patch_pipeline(type(pipeline) if pipeline is not None else None)
+        return result
+
+    return load_model
+
+
+def _patch_runner(module):
+    runner = getattr(module, RUNNER_CLASS, None)
+    if runner is None or not hasattr(runner, "load_model"):
+        message = "%s.%s.load_model not found; rollout split not recorded (tested with %s)"
+        logger.warning(message, RUNNER_MODULE, RUNNER_CLASS, TESTED_WITH)
+        return
+    wrap(runner, "load_model", _load_model)
 
 
 # vLLM general plugin: vllm-omni loads it in every engine process, including the diffusion worker.
 def register():
     if not os.environ.get("CAPSTAN_OUT"):
         return
-    when_imported(PIPELINE_PACKAGE, _patch_pipeline)
+    when_imported(RUNNER_MODULE, _patch_runner)
