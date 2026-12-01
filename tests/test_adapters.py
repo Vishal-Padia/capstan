@@ -85,7 +85,7 @@ def test_step_mode_records_batched_steps_at_decode(tmp_path, monkeypatch):
         def post_decode(self, state):
             return "image"
 
-    vllm_omni._patch_pipeline(types.SimpleNamespace(QwenImagePipelineWithLogProb=Pipeline))
+    vllm_omni._patch_pipeline(Pipeline)
     pipe = Pipeline()
     ode = types.SimpleNamespace(step_index=0, sde_window=(1, 3))
     sde = types.SimpleNamespace(step_index=1, sde_window=(1, 3))
@@ -99,6 +99,62 @@ def test_step_mode_records_batched_steps_at_decode(tmp_path, monkeypatch):
     assert [r["phase"] for r in rows] == ["rollout/encode", "rollout/ode_step", "rollout/sde_step", "rollout/decode"]
 
 
-def test_missing_pipeline_records_nothing_and_says_why(caplog):
-    vllm_omni._patch_pipeline(types.SimpleNamespace())
-    assert "rollout split not recorded" in caplog.text
+def test_runner_patches_arbitrary_pipeline_class_on_load(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAPSTAN_OUT", str(tmp_path))
+
+    class Event(_FakeEvent):
+        def __init__(self, enable_timing):
+            self.t = 0
+
+        def record(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(Event=Event)))
+
+    class Scheduler:
+        def step(self, noise_level=0.0):
+            return "latent"
+
+    class Wan22Pipeline:
+        def __init__(self):
+            self.scheduler = Scheduler()
+
+        def diffuse(self):
+            self.scheduler.step(noise_level=0.0)
+            self.scheduler.step(noise_level=1.2)
+
+        def forward(self):
+            self.diffuse()
+            return "video"
+
+    class Runner:
+        def load_model(self):
+            self.pipeline = Wan22Pipeline()
+
+    vllm_omni._patch_runner(types.SimpleNamespace(DiffusionModelRunner=Runner))
+    runner = Runner()
+    runner.load_model()
+    assert runner.pipeline.forward() == "video"
+
+    rows = [json.loads(line) for line in (tmp_path / f"phases_{os.getpid()}.jsonl").read_text().splitlines()]
+    assert [r["phase"] for r in rows] == ["rollout/encode", "rollout/ode_step", "rollout/sde_step", "rollout/decode"]
+
+
+def test_in_sde_window_handles_missing_window():
+    assert vllm_omni._in_sde_window(types.SimpleNamespace(step_index=1, sde_window=(1, 3)))
+    assert not vllm_omni._in_sde_window(types.SimpleNamespace(step_index=0, sde_window=(1, 3)))
+    assert vllm_omni._in_sde_window(types.SimpleNamespace(sde_window=None, noise_level=1.2))
+    assert not vllm_omni._in_sde_window(types.SimpleNamespace(noise_level=0.0))
+
+
+def test_missing_pipeline_or_runner_records_nothing_and_says_why(caplog):
+    vllm_omni._patch_pipeline(object)
+    vllm_omni._patch_runner(types.SimpleNamespace())
+    assert caplog.text.count("rollout split not recorded") == 2
+
+
+def test_verl_omni_selects_v1_trainer_module():
+    assert verl_omni._trainer_module(["trainer.use_v1=false"]) == verl_omni.TRAINER_MODULE
+    assert verl_omni._trainer_module(["trainer.use_v1=true"]) == verl_omni.TRAINER_V1_MODULE
+    assert verl_omni._trainer_module(["trainer.use_v1=True"]) == verl_omni.TRAINER_V1_MODULE
+    assert verl_omni._trainer_module([], module="custom.trainer") == "custom.trainer"

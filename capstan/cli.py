@@ -8,6 +8,7 @@ def main():
     run = commands.add_parser("run", help="run a training job with capstan recording it")
     run.add_argument("framework", choices=["verl-omni"])
     run.add_argument("--out", required=True, help="directory for the recorded phases and log-probs")
+    run.add_argument("--module", help="trainer module override (auto-selects v1 when trainer.use_v1=true)")
     report = commands.add_parser("report", help="write profile.md and drift.md from a recorded run")
     report.add_argument("run_dir")
     report.add_argument("--out", help="where to write the tables (default: the run directory)")
@@ -38,7 +39,7 @@ def main():
     os.environ["CAPSTAN_OUT"] = os.path.abspath(args.out)
     from capstan.adapters import verl_omni
 
-    verl_omni.run(overrides)
+    verl_omni.run(overrides, module=args.module)
 
 
 if __name__ == "__main__":
