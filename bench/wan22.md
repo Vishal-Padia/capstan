@@ -118,3 +118,30 @@ The change is one opt-in env var: `CAPSTAN_FAST_VAE=bf16-compile`, which casts `
 - **Speed:** `rollout/decode` (VAE decode + postprocessing + CPU copy) drops **1.39x** (`146.7 → 105.9 GPU-s`), cutting rollout wall time **7.8%** (`136.1 → 125.5 s`) and full step time **4.2%** (`277.9 → 266.2 s`). Step 1 pays a one-time compile warm-up (`356 → 445 s`), amortized over steady-state steps (`276–280 s → 266–267 s`).
 - **Baseline gate** (`capstan gate`): **passed**, `905 → 824` of `2560` over, `z = −2.39`, `p = 0.992`.
 - **Reward:** tracks the same per-step curve across all 5 steps (sanity check, not a held-out evaluation).
+
+## Paired: no `torch.compile` in rollout (`enforce_eager=True`, one host)
+
+Both halves in **one container on one host**: 4x NVIDIA H200 (143 GB, Modal, driver `620.70.06`, `cpu=32`, PCIe Gen 5 x16), `verl-omni` `81f3b65`, 5 steps each, profile averaged over steps 3–5. Run on Dec 2, 2026 with `modal run --detach bench/modal_app.py::run --job wan22-eager-pair --name wan22-eager-pair --steps 5`.
+
+The change is one override: `actor_rollout_ref.rollout.enforce_eager=True`.
+
+| Measure | Before (compile on) | After (`enforce_eager=True`) |
+| --- | --- | --- |
+| Step time (s) | 271.09 | 274.57 (+1.3%) |
+| Rollout time per step (s) | 137.06 | 139.50 (+1.8%) |
+| DiT forwards (ODE + SDE, GPU-s) | 290.36 (232.95 + 57.41) | 299.62 (240.54 + 59.08) |
+| Video VAE decode (GPU-s) | 135.04 | 133.73 |
+| Recompute / update / sync (s) | 28.47 / 93.29 / 4.53 | 29.39 / 93.55 / 4.19 |
+| Per-element mean abs drift | 9.00e-05 | **4.97e-05** (−45%) |
+| Per-element max abs drift | 4.95e-04 | 4.37e-04 |
+| Importance ratio p50 / p99 | 0.999918 / 0.999982 | 0.999956 / 0.999996 |
+| Entries over the drift threshold | 857 of 2560 (33.5%, fail) | **167 of 2560** (6.5%, fail) |
+| At `t = 921.05`, over 1e-4 | 401 of 666 (60.2%) | **23 of 666** (3.5%) |
+| At `t = 882.35`, over 1e-4 | 309 of 316 (97.8%, −1.7e-4) | **128 of 316** (40.5%, −1.0e-4) |
+| Mean training reward, steps 1–5 | 0.664, 0.653, 0.741, 0.679, 0.660 | 0.668, 0.650, 0.736, 0.686, 0.658 |
+
+- **Drift:** **5.1x fewer** entries over `1e-4` (`33.5% → 6.5%`), cutting mean abs drift by 45% and matching the same `torch.compile`-driven drift pattern found on Qwen-Image (`3.2x` fewer).
+- **Speed:** +1.3% steady-state step time (`271.1 → 274.6 s`), while step 1 is 16 s faster without compile warm-up (`353 → 337 s`).
+- **Baseline gate** (`capstan gate`): **passed**, `857 → 167` of `2560` over, `z = −24.11`, `p = 1`.
+
+**Recommended Wan 2.2 rollout config:** `actor_rollout_ref.model.attn_backend=_flash_3_varlen_hub`, `actor_rollout_ref.rollout.rollout_attn_backend=FLASH_ATTN_3_HUB`, `actor_rollout_ref.rollout.enforce_eager=True`, `CAPSTAN_FAST_VAE=bf16-compile`.
