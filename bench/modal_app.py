@@ -1,5 +1,6 @@
 import os
 import re
+import select
 import subprocess
 import time
 from pathlib import Path
@@ -69,15 +70,27 @@ def log(msg):
 # Writes the full output to log_path and prints only progress lines, plus a heartbeat with the latest output every
 # two minutes, so the Modal dashboard shows where a run is without the full training log.
 def stream(cmd, log_path, on_step=None, **kwargs):
+    log(f"starting: {' '.join(cmd[:4])} -> {log_path}")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kwargs)
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     full = open(log_path, "a", buffering=1)
-    tail, beat = [], time.time()
-    for line in proc.stdout:
+    tail, beat, last = [], time.time(), ""
+    while True:
+        ready, _, _ = select.select([proc.stdout], [], [], 120)
+        if not ready:
+            log(f"still running (no output for 120s); last: {last[:200]}")
+            beat = time.time()
+            continue
+        line = proc.stdout.readline()
+        if not line:
+            break
         full.write(line)
         tail = (tail + [line])[-200:]
-        if line.strip() and time.time() - beat > 120:
-            log("running; latest: " + ANSI.sub("", line).strip()[:200])
+        cleaned = ANSI.sub("", line).strip()
+        if cleaned:
+            last = cleaned
+        if cleaned and time.time() - beat > 120:
+            log("running; latest: " + cleaned[:200])
             beat = time.time()
         if m := re.search(r"\bstep:(\d+) - ", line):
             t = re.search(r"timing_s/step:([\d.]+)", line)
@@ -421,7 +434,7 @@ def mixgrpo(name: str, steps: int = 5, step_mode: bool = False):
     return qwen_image(f"/vol/runs/{name}", steps, STEP_MODE if step_mode else [])
 
 
-@app.function(gpu="H200", memory=131072, volumes={"/vol": volume}, timeout=3 * 3600)
+@app.function(gpu="H200", cpu=16, memory=131072, volumes={"/vol": volume}, timeout=3 * 3600)
 def wan22_1gpu(name: str, steps: int = 5, batch_size: int = 8):
     out = f"/vol/runs/{name}"
     record_host(out)
@@ -441,7 +454,7 @@ def wan22_1gpu(name: str, steps: int = 5, batch_size: int = 8):
         volume.commit()
 
 
-@app.function(gpu=["H100:4", "H200:4"], memory=262144, volumes={"/vol": volume}, timeout=3 * 3600)
+@app.function(gpu=["H100:4", "H200:4"], cpu=32, memory=262144, volumes={"/vol": volume}, timeout=3 * 3600)
 def wan22(name: str, steps: int = 5, batch_size: int = 32):
     out = f"/vol/runs/{name}"
     record_host(out)
@@ -477,7 +490,7 @@ WAN22_PAIRS = {
 }
 
 
-@app.function(gpu=["H100:4", "H200:4"], memory=262144, volumes={"/vol": volume}, timeout=4 * 3600)
+@app.function(gpu=["H100:4", "H200:4"], cpu=32, memory=262144, volumes={"/vol": volume}, timeout=4 * 3600)
 def wan22_pair(name: str, steps: int = 5, second: str = "fa3", batch_size: int = 32):
     record_host(f"/vol/runs/{name}")
     env = {
