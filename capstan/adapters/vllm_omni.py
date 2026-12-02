@@ -142,11 +142,29 @@ def _patch_pipeline(pipeline):
                 wrap(pipeline, name, _timed(part))
 
 
+def _optimize_vae(pipeline):
+    mode = os.environ.get("CAPSTAN_FAST_VAE", "").strip().lower()
+    if mode not in ("bf16", "bf16-compile"):
+        return
+    vae = getattr(pipeline, "vae", None)
+    if vae is None:
+        return
+    import torch
+
+    vae.to(dtype=torch.bfloat16)
+    if mode == "bf16-compile" and hasattr(vae, "decode"):
+        vae.decode = torch.compile(vae.decode)
+    logger.info("capstan: enabled %s VAE decode on %s", mode, type(vae).__name__)
+
+
 def _load_model(original):
     def load_model(self, *args, **kwargs):
         result = original(self, *args, **kwargs)
         pipeline = getattr(self, "pipeline", None)
-        _patch_pipeline(type(pipeline) if pipeline is not None else None)
+        if os.environ.get("CAPSTAN_OUT"):
+            _patch_pipeline(type(pipeline) if pipeline is not None else None)
+        if pipeline is not None:
+            _optimize_vae(pipeline)
         return result
 
     return load_model
@@ -163,6 +181,6 @@ def _patch_runner(module):
 
 # vLLM general plugin: vllm-omni loads it in every engine process, including the diffusion worker.
 def register():
-    if not os.environ.get("CAPSTAN_OUT"):
+    if not os.environ.get("CAPSTAN_OUT") and not os.environ.get("CAPSTAN_FAST_VAE"):
         return
     when_imported(RUNNER_MODULE, _patch_runner)
