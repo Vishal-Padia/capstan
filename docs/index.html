@@ -223,7 +223,7 @@
   <div class="wrap">
     <header>
       <div class="topbar">
-        <h1>capstan <span class="tag mono">v0.1.0</span></h1>
+        <h1>capstan <span class="tag mono">v0.2.0</span></h1>
         <nav>
           <a href="#results">Results</a>
           <a href="#roadmap">Roadmap</a>
@@ -297,7 +297,9 @@
         <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/profile.md">profile</a> ·
         <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/drift.md">drift</a> ·
         <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/before_after.md">before/after</a> ·
-        <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/consistency.md">consistency</a>.
+        <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/consistency.md">consistency</a> ·
+        <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/fp8.md">fp8 (rejected)</a> ·
+        <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/wan22.md">wan 2.2 video</a>.
       </p>
     </section>
 
@@ -305,19 +307,19 @@
       <h2>What exists &amp; what's next</h2>
       <div class="cols">
         <div>
-          <div class="col-title">Shipped (v0.1.0)</div>
+          <div class="col-title">Shipped (v0.2.0)</div>
           <ul>
-            <li><strong>Profiler</strong> for <code>verl-omni</code> + <code>vllm-omni</code> (per-phase step time &amp; rollout GPU split, request and step mode)</li>
+            <li><strong>Generalized profiler</strong> for any <code>vllm-omni</code> diffusion pipeline + <code>verl-omni</code> v0 &amp; v1 trainers</li>
             <li><strong>Numerics check</strong>: per-element drift, batch invariance, and paired baseline gate (<code>capstan gate</code>)</li>
-            <li><strong>Upstream fix</strong> for step-mode double-rounded timesteps (<a href="https://github.com/verl-project/verl-omni/pull/907">verl-omni#907</a>)</li>
-            <li><strong>Modal runner</strong> (<code>bench/modal_app.py</code>) reproducing every number on one host</li>
+            <li><strong>Image (Qwen-Image)</strong>: 2.83× batched rollout, 3.2× fewer drift failures with <code>enforce_eager=True</code>, online per-tensor FP8 rejected (85× drift), upstream fix (<a href="https://github.com/verl-project/verl-omni/pull/907">verl-omni#907</a>)</li>
+            <li><strong>Video (Wan 2.2 5B)</strong>: baseline + FA3 + <code>CAPSTAN_FAST_VAE=bf16-compile</code> (1.39× decode, 0 drift) + 5.1× fewer drift failures with <code>enforce_eager=True</code></li>
           </ul>
         </div>
         <div>
           <div class="col-title">Planned (not built yet)</div>
           <ul>
-            <li>Other diffusion/flow image and <strong>video DiTs</strong></li>
-            <li><strong>FP8</strong> (and experimental FP4) rollout paths gated by the drift check</li>
+            <li>Batched rollout / CFG batching for <strong>Wan 2.2 video DiTs</strong></li>
+            <li>Per-channel / block-wise <strong>FP8</strong> (and experimental FP4) rollout gated by drift</li>
             <li>Streaming <strong>audio / TTS</strong> and state-space models</li>
             <li>Dedicated rollout kernels, engine, and weight sync</li>
             <li>Adapters for <code>verl</code>, <code>prime-rl</code>, <code>SkyRL</code>, and <code>TRL</code></li>
@@ -325,7 +327,7 @@
         </div>
       </div>
       <p class="meta" style="margin-top: 0.75rem;">
-        <strong>Scope note:</strong> Tested only on Qwen-Image OCR LoRA (5 steps, Modal H100s). Not a new RL algorithm, not a framework replacement, and not a text-LLM inference server.
+        <strong>Scope note:</strong> Tested on Qwen-Image OCR LoRA and Wan 2.2 5B full-parameter video DanceGRPO (5-step runs on 4x H100/H200, <code>verl-omni 81f3b65</code>). Not a new RL algorithm, not a framework replacement, and not a text-LLM inference server.
       </p>
     </section>
 
