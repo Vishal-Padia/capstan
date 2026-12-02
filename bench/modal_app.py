@@ -104,8 +104,8 @@ def record_host(out):
     log(f"host: {len(gpus.splitlines()) - 1} x [{first}], cpu {cpu}")
 
 
-def run_recipe(out, env, overrides, on_step=None):
-    cmd = ["bash", "/capstan/bench/run_mixgrpo.sh", *overrides]
+def run_recipe(out, env, overrides, on_step=None, script="/capstan/bench/run_mixgrpo.sh"):
+    cmd = ["bash", script, *overrides]
     stream(cmd, f"{out}/train.log", on_step=on_step, cwd="/verl-omni", env={**os.environ, "OUT": out, **env})
     log("training finished; writing report")
     subprocess.run(["capstan", "report", out, "--skip", env.get("SKIP", "2")], check=True)
@@ -131,6 +131,24 @@ def stage():
     )
     volume.commit()
     log("staged")
+
+
+@app.function(volumes={"/vol": volume}, timeout=3600, cpu=4)
+def stage_wan22():
+    sh = lambda cmd: subprocess.run(["bash", "-c", cmd], check=True, cwd="/verl-omni")  # noqa: E731
+    log("downloading Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    sh("hf download Wan-AI/Wan2.2-TI2V-5B-Diffusers --local-dir /vol/Wan2.2-TI2V-5B-Diffusers")
+    log("downloading MizzenAI/HPSv3 (HPSv3.safetensors)")
+    sh("hf download MizzenAI/HPSv3 HPSv3.safetensors --local-dir /vol/CKPT/HPSv3")
+    log("building the HPSv3 video prompts dataset")
+    sh("hf download --repo-type dataset Hao7/video_prompts --local-dir /tmp/video_prompts")
+    sh(
+        "python examples/dancegrpo_trainer/data_process/wan22_hpsv3.py"
+        " --train_path /tmp/video_prompts/train.txt --test_path /tmp/video_prompts/test.txt"
+        " --output_dir /vol/data/hpsv3"
+    )
+    volume.commit()
+    log("staged wan22")
 
 
 @app.function(gpu="A10G", volumes={"/vol": volume}, timeout=2400)
@@ -403,6 +421,83 @@ def mixgrpo(name: str, steps: int = 5, step_mode: bool = False):
     return qwen_image(f"/vol/runs/{name}", steps, STEP_MODE if step_mode else [])
 
 
+@app.function(gpu="H200", memory=131072, volumes={"/vol": volume}, timeout=3 * 3600)
+def wan22_1gpu(name: str, steps: int = 5, batch_size: int = 8):
+    out = f"/vol/runs/{name}"
+    record_host(out)
+    log(f"Wan2.2-TI2V-5B DanceGRPO on 1x H200, {steps} steps, batch_size={batch_size} -> {out}")
+    env = {
+        "WORKSPACE": "/vol",
+        "NUM_GPUS": "1",
+        "STEPS": str(steps),
+        "SKIP": "0" if steps <= 2 else "2",
+        "TRAIN_BATCH_SIZE": str(batch_size),
+        "PPO_MINI_BATCH_SIZE": str(min(16, batch_size)),
+        "MODEL": "/vol/Wan2.2-TI2V-5B-Diffusers",
+    }
+    try:
+        return run_recipe(out, env, [], on_step=volume.commit, script="/capstan/bench/run_wan22.sh")
+    finally:
+        volume.commit()
+
+
+@app.function(gpu=["H100:4", "H200:4"], memory=262144, volumes={"/vol": volume}, timeout=3 * 3600)
+def wan22(name: str, steps: int = 5, batch_size: int = 32):
+    out = f"/vol/runs/{name}"
+    record_host(out)
+    log(f"Wan2.2-TI2V-5B DanceGRPO on 4x H100, {steps} steps, batch_size={batch_size} -> {out}")
+    env = {
+        "WORKSPACE": "/vol",
+        "STEPS": str(steps),
+        "SKIP": "0" if steps <= 2 else "2",
+        "TRAIN_BATCH_SIZE": str(batch_size),
+        "MODEL": "/vol/Wan2.2-TI2V-5B-Diffusers",
+    }
+    try:
+        return run_recipe(out, env, [], on_step=volume.commit, script="/capstan/bench/run_wan22.sh")
+    finally:
+        volume.commit()
+
+
+WAN22_PAIRS = {
+    "fa3": [
+        ("sdpa", []),
+        (
+            "fa3",
+            [
+                "actor_rollout_ref.model.attn_backend=_flash_3_varlen_hub",
+                "actor_rollout_ref.rollout.rollout_attn_backend=FLASH_ATTN_3_HUB",
+            ],
+        ),
+    ],
+    "eager": [
+        ("compile", []),
+        ("eager", ["actor_rollout_ref.rollout.enforce_eager=True"]),
+    ],
+}
+
+
+@app.function(gpu=["H100:4", "H200:4"], memory=262144, volumes={"/vol": volume}, timeout=4 * 3600)
+def wan22_pair(name: str, steps: int = 5, second: str = "fa3", batch_size: int = 32):
+    record_host(f"/vol/runs/{name}")
+    env = {
+        "WORKSPACE": "/vol",
+        "STEPS": str(steps),
+        "SKIP": "0" if steps <= 2 else "2",
+        "TRAIN_BATCH_SIZE": str(batch_size),
+        "MODEL": "/vol/Wan2.2-TI2V-5B-Diffusers",
+    }
+    reports = []
+    for mode, overrides in WAN22_PAIRS[second]:
+        out = f"/vol/runs/{name}/{mode}"
+        try:
+            reports.append(run_recipe(out, env, overrides, on_step=volume.commit, script="/capstan/bench/run_wan22.sh"))
+        finally:
+            volume.commit()
+        subprocess.run(["ray", "stop", "--force"], capture_output=True)
+    return "\n".join(reports)
+
+
 PAIRS = {
     "step": [("request", []), ("step", STEP_MODE)],
     "eager": [("step", STEP_MODE), ("step-eager", [*STEP_MODE, "actor_rollout_ref.rollout.enforce_eager=True"])],
@@ -442,6 +537,10 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "dry": lambda: dry.remote(name, step_mode),
         "batch-invariance": lambda: batch_invariance.remote(name),
         "mixgrpo": lambda: mixgrpo.remote(name, steps, step_mode),
+        "wan22": lambda: wan22.remote(name, steps),
+        "wan22-1gpu": lambda: wan22_1gpu.remote(name, steps),
+        "wan22-fa3-pair": lambda: wan22_pair.remote(name, steps, "fa3"),
+        "wan22-eager-pair": lambda: wan22_pair.remote(name, steps, "eager"),
         "mixgrpo-pair": lambda: mixgrpo_pair.remote(name, steps),
         "eager-pair": lambda: mixgrpo_pair.remote(name, steps, "eager"),
         "consistency": lambda: consistency.remote(name),
