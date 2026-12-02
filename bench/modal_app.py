@@ -434,6 +434,29 @@ def mixgrpo(name: str, steps: int = 5, step_mode: bool = False):
     return qwen_image(f"/vol/runs/{name}", steps, STEP_MODE if step_mode else [])
 
 
+@app.function(gpu="H100", cpu=8, memory=65536, volumes={"/vol": volume}, timeout=3600)
+def wan22_vae_probe(name: str):
+    out = f"/vol/runs/{name}"
+    record_host(out)
+    cmd = [
+        "python",
+        "/capstan/bench/wan22_vae_probe.py",
+        "--model",
+        "/vol/Wan2.2-TI2V-5B-Diffusers",
+        "--hpsv3",
+        "/vol/CKPT/HPSv3/HPSv3.safetensors",
+        "--out",
+        out,
+    ]
+    try:
+        stream(cmd, f"{out}/probe.log", cwd="/verl-omni")
+        report = (Path(out) / "wan22_vae_probe.md").read_text()
+        print(report, flush=True)
+        return report
+    finally:
+        volume.commit()
+
+
 @app.function(gpu="H200", cpu=16, memory=131072, volumes={"/vol": volume}, timeout=3 * 3600)
 def wan22_1gpu(name: str, steps: int = 5, batch_size: int = 8):
     out = f"/vol/runs/{name}"
@@ -554,6 +577,7 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "wan22-1gpu": lambda: wan22_1gpu.remote(name, steps),
         "wan22-fa3-pair": lambda: wan22_pair.remote(name, steps, "fa3"),
         "wan22-eager-pair": lambda: wan22_pair.remote(name, steps, "eager"),
+        "wan22-vae-probe": lambda: wan22_vae_probe.remote(name),
         "mixgrpo-pair": lambda: mixgrpo_pair.remote(name, steps),
         "eager-pair": lambda: mixgrpo_pair.remote(name, steps, "eager"),
         "consistency": lambda: consistency.remote(name),

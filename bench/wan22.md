@@ -79,3 +79,19 @@ Overrides for the FA3 half (both sides must match per `verl-omni`'s `validate_at
 - **Speed:** FA3 speeds up every transformer phase cleanly (−9.6% rollout DiT GPU time, −7.5% recompute, −6.2% update), but end-to-end step speedup is capped at 1.04x because **video VAE decode is 35.4% of rollout GPU time** and untouched by DiT attention.
 - **Baseline gate** (`capstan gate`): **passed**, `910 → 880` of `2560` over, `z = −0.88`, `p = 0.81`.
 - **Drift:** unchanged timestep by timestep, ruling out SDPA vs FA3 as the cause of Wan 2.2's 35% baseline drift failure rate.
+
+## Video VAE decode probe (1x H100)
+
+1x NVIDIA H100 80 GB HBM3 (Modal, driver `620.70.06`), `verl-omni` `81f3b65`, 8 real denoised `704×1280×9` `Wan2.2-TI2V-5B` latents (10 steps, CFG 5.0), scored with `verl-omni`'s `compute_score_hpsv3` (`frame_interval=4`). Run on Dec 2, 2026 with `modal run bench/modal_app.py::run --job wan22-vae-probe --name wan22-vae-probe-3` ([`wan22_vae_probe.py`](wan22_vae_probe.py)).
+
+Because VAE decode runs *after* denoising (only to produce decoded video frames for HPSv3 reward), it introduces **zero policy log-prob drift** by construction.
+
+| Config | Warmup (s) | Median s/video | Speedup | PSNR vs fp32 (dB) | MAE (/255) | HPSv3 mean | Max \|ΔHPSv3\| | Group adv corr r |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `fp32` (stock) | 0.91 | 0.871 | **1.00x** | ref | 0 | 0.8084 | 0.00000 | 1.000000 |
+| `bf16` | 0.49 | 0.477 | **1.83x** | 54.19 | 0.192 | 0.8097 | 0.01825 | 0.993534 |
+| `bf16-compile` | 44.10 | 0.323 | **2.69x** | 54.70 | 0.179 | 0.8072 | 0.01227 | 0.988557 |
+| `bf16-batch4` | 1.92 | 0.478 | **1.82x** | 54.19 | 0.192 | 0.8148 | 0.01706 | 0.992891 |
+
+- **`bf16-compile` (`torch.compile(vae.decode)`) speeds up Video VAE decode 2.69x** (`0.871 → 0.323 s/video`) with visually indistinguishable frames (`PSNR = 54.70 dB`, `MAE = 0.179 / 255`) and near-identical HPSv3 group advantages (`r = 0.989`).
+- `bf16-batch4` gives the same `1.82x` as `bf16` batch 1, confirming 3D video VAE decode already saturates H100 compute at batch 1.
