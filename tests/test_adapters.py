@@ -158,3 +158,42 @@ def test_verl_omni_selects_v1_trainer_module():
     assert verl_omni._trainer_module(["trainer.use_v1=true"]) == verl_omni.TRAINER_V1_MODULE
     assert verl_omni._trainer_module(["trainer.use_v1=True"]) == verl_omni.TRAINER_V1_MODULE
     assert verl_omni._trainer_module([], module="custom.trainer") == "custom.trainer"
+
+
+def test_fast_vae_casts_and_compiles_when_enabled(monkeypatch):
+    compiled = []
+    fake_torch = types.SimpleNamespace(
+        bfloat16="bf16",
+        compile=lambda fn: (compiled.append(fn), lambda *a, **k: ("compiled", fn(*a, **k)))[1],
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    class FakeVAE:
+        def __init__(self):
+            self.dtype = "fp32"
+
+        def to(self, dtype=None):
+            self.dtype = dtype
+            return self
+
+        def decode(self, z):
+            return z
+
+    # Off by default.
+    monkeypatch.delenv("CAPSTAN_FAST_VAE", raising=False)
+    vae = FakeVAE()
+    vllm_omni._optimize_vae(types.SimpleNamespace(vae=vae))
+    assert vae.dtype == "fp32" and not compiled
+
+    # bf16 casts without compiling.
+    monkeypatch.setenv("CAPSTAN_FAST_VAE", "bf16")
+    vae = FakeVAE()
+    vllm_omni._optimize_vae(types.SimpleNamespace(vae=vae))
+    assert vae.dtype == "bf16" and not compiled
+
+    # bf16-compile casts and wraps decode.
+    monkeypatch.setenv("CAPSTAN_FAST_VAE", "bf16-compile")
+    vae = FakeVAE()
+    vllm_omni._optimize_vae(types.SimpleNamespace(vae=vae))
+    assert vae.dtype == "bf16" and len(compiled) == 1
+    assert vae.decode("z") == ("compiled", "z")

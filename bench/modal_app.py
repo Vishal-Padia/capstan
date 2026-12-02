@@ -495,20 +495,22 @@ def wan22(name: str, steps: int = 5, batch_size: int = 32):
         volume.commit()
 
 
+WAN22_FA3 = [
+    "actor_rollout_ref.model.attn_backend=_flash_3_varlen_hub",
+    "actor_rollout_ref.rollout.rollout_attn_backend=FLASH_ATTN_3_HUB",
+]
 WAN22_PAIRS = {
     "fa3": [
-        ("sdpa", []),
-        (
-            "fa3",
-            [
-                "actor_rollout_ref.model.attn_backend=_flash_3_varlen_hub",
-                "actor_rollout_ref.rollout.rollout_attn_backend=FLASH_ATTN_3_HUB",
-            ],
-        ),
+        ("sdpa", [], {}),
+        ("fa3", WAN22_FA3, {}),
     ],
     "eager": [
-        ("compile", []),
-        ("eager", ["actor_rollout_ref.rollout.enforce_eager=True"]),
+        ("compile", [], {}),
+        ("eager", ["actor_rollout_ref.rollout.enforce_eager=True"], {}),
+    ],
+    "vae": [
+        ("fa3-fp32vae", WAN22_FA3, {}),
+        ("fa3-bf16vae", WAN22_FA3, {"CAPSTAN_FAST_VAE": "bf16-compile"}),
     ],
 }
 
@@ -516,7 +518,7 @@ WAN22_PAIRS = {
 @app.function(gpu=["H100:4", "H200:4"], cpu=32, memory=262144, volumes={"/vol": volume}, timeout=4 * 3600)
 def wan22_pair(name: str, steps: int = 5, second: str = "fa3", batch_size: int = 32):
     record_host(f"/vol/runs/{name}")
-    env = {
+    base_env = {
         "WORKSPACE": "/vol",
         "STEPS": str(steps),
         "SKIP": "0" if steps <= 2 else "2",
@@ -524,10 +526,18 @@ def wan22_pair(name: str, steps: int = 5, second: str = "fa3", batch_size: int =
         "MODEL": "/vol/Wan2.2-TI2V-5B-Diffusers",
     }
     reports = []
-    for mode, overrides in WAN22_PAIRS[second]:
+    for mode, overrides, extra_env in WAN22_PAIRS[second]:
         out = f"/vol/runs/{name}/{mode}"
         try:
-            reports.append(run_recipe(out, env, overrides, on_step=volume.commit, script="/capstan/bench/run_wan22.sh"))
+            reports.append(
+                run_recipe(
+                    out,
+                    {**base_env, **extra_env},
+                    overrides,
+                    on_step=volume.commit,
+                    script="/capstan/bench/run_wan22.sh",
+                )
+            )
         finally:
             volume.commit()
         subprocess.run(["ray", "stop", "--force"], capture_output=True)
@@ -577,6 +587,7 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "wan22-1gpu": lambda: wan22_1gpu.remote(name, steps),
         "wan22-fa3-pair": lambda: wan22_pair.remote(name, steps, "fa3"),
         "wan22-eager-pair": lambda: wan22_pair.remote(name, steps, "eager"),
+        "wan22-vae-pair": lambda: wan22_pair.remote(name, steps, "vae"),
         "wan22-vae-probe": lambda: wan22_vae_probe.remote(name),
         "mixgrpo-pair": lambda: mixgrpo_pair.remote(name, steps),
         "eager-pair": lambda: mixgrpo_pair.remote(name, steps, "eager"),

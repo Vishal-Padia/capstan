@@ -65,7 +65,10 @@ def _ray_init(original):
     def init(*args, **kwargs):
         runtime_env = dict(kwargs.get("runtime_env") or {})
         env_vars = dict(runtime_env.get("env_vars") or {})
-        runtime_env["env_vars"] = {**env_vars, "CAPSTAN_OUT": os.environ["CAPSTAN_OUT"]}
+        extra = {"CAPSTAN_OUT": os.environ["CAPSTAN_OUT"]}
+        if vae := os.environ.get("CAPSTAN_FAST_VAE"):
+            extra["CAPSTAN_FAST_VAE"] = vae
+        runtime_env["env_vars"] = {**env_vars, **extra}
         runtime_env["worker_process_setup_hook"] = "capstan.adapters.verl_omni.install"
         kwargs["runtime_env"] = runtime_env
         return original(*args, **kwargs)

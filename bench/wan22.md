@@ -95,3 +95,26 @@ Because VAE decode runs *after* denoising (only to produce decoded video frames 
 
 - **`bf16-compile` (`torch.compile(vae.decode)`) speeds up Video VAE decode 2.69x** (`0.871 → 0.323 s/video`) with visually indistinguishable frames (`PSNR = 54.70 dB`, `MAE = 0.179 / 255`) and near-identical HPSv3 group advantages (`r = 0.989`).
 - `bf16-batch4` gives the same `1.82x` as `bf16` batch 1, confirming 3D video VAE decode already saturates H100 compute at batch 1.
+
+## Paired: `CAPSTAN_FAST_VAE=bf16-compile` on 4x H100 (one host)
+
+Both halves in **one container on one host**: 4x NVIDIA H100 80 GB HBM3 (Modal, driver `620.70.06`, `cpu=32`, PCIe Gen 5 x16), `verl-omni` `81f3b65`, both using FA3 (`_flash_3_varlen_hub` + `FLASH_ATTN_3_HUB`), 5 steps each, profile averaged over steps 3–5. Run on Dec 2, 2026 with `modal run --detach bench/modal_app.py::run --job wan22-vae-pair --name wan22-vae-pair-2 --steps 5`.
+
+The change is one opt-in env var: `CAPSTAN_FAST_VAE=bf16-compile`, which casts `pipeline.vae` to `bfloat16` and wraps `pipeline.vae.decode` with `torch.compile` inside Capstan's `vllm-omni` plugin.
+
+| Measure | Before (`fa3-fp32vae`) | After (`fa3-bf16vae`) |
+| --- | --- | --- |
+| Step time (s) | 277.91 | 266.18 (**1.04x**, −11.7 s) |
+| Rollout time per step (s) | 136.14 | 125.52 (**1.08x**, −10.6 s) |
+| Post-denoise `rollout/decode` (GPU-s) | 146.73 (34.3%) | 105.87 (27.2%, **1.39x**, −40.9 GPU-s) |
+| DiT forwards (ODE + SDE, GPU-s) | 266.47 (213.71 + 52.76) | 268.70 (215.69 + 53.01) |
+| Recompute / update / sync (s) | 31.08 / 93.15 / 4.28 | 30.42 / 92.44 / 4.81 |
+| Per-element mean abs drift | 9.05e-05 | 8.92e-05 |
+| Per-element max abs drift | 4.68e-04 | 5.49e-04 |
+| Importance ratio p50 / p99 | 0.999916 / 0.999981 | 0.999919 / 0.999981 |
+| Entries over the drift threshold | 905 of 2560 (35.4%, fail) | 824 of 2560 (32.2%, fail) |
+| Mean training reward, steps 1–5 | 0.666, 0.648, 0.742, 0.693, 0.662 | 0.664, 0.642, 0.730, 0.678, 0.646 |
+
+- **Speed:** `rollout/decode` (VAE decode + postprocessing + CPU copy) drops **1.39x** (`146.7 → 105.9 GPU-s`), cutting rollout wall time **7.8%** (`136.1 → 125.5 s`) and full step time **4.2%** (`277.9 → 266.2 s`). Step 1 pays a one-time compile warm-up (`356 → 445 s`), amortized over steady-state steps (`276–280 s → 266–267 s`).
+- **Baseline gate** (`capstan gate`): **passed**, `905 → 824` of `2560` over, `z = −2.39`, `p = 0.992`.
+- **Reward:** tracks the same per-step curve across all 5 steps (sanity check, not a held-out evaluation).
