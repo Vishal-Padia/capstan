@@ -55,3 +55,27 @@ Split by SDE timestep (`trainer − rollout`):
 | 882.35 | 316 | −1.7e-04 | 0.000424 | 313 (99.1%) |
 
 Mean training reward (`critic/rewards/mean`, steps 1–5): `0.666, 0.648, 0.735, 0.687, 0.651` (`critic/hpsv3_raw/mean`: `6.66, 6.48, 7.34, 6.87, 6.51`).
+
+## Paired: `TORCH_SDPA` / `native` vs `FLASH_ATTN_3_HUB` / `_flash_3_varlen_hub` (one host)
+
+Both halves in **one container on one host**: 4x NVIDIA H100 80 GB HBM3 (Modal, driver `620.70.06`, `cpu=32`, PCIe Gen 5 x16), `verl-omni` `81f3b65`, 5 steps each, profile averaged over steps 3–5. Run on Dec 2, 2026 with `modal run bench/modal_app.py::run --job wan22-fa3-pair --name wan22-fa3-pair-2 --steps 5`.
+
+Overrides for the FA3 half (both sides must match per `verl-omni`'s `validate_attention_consistency`): `actor_rollout_ref.model.attn_backend=_flash_3_varlen_hub` and `actor_rollout_ref.rollout.rollout_attn_backend=FLASH_ATTN_3_HUB`.
+
+| Measure | Before (`TORCH_SDPA` / `native`) | After (`FLASH_ATTN_3_HUB` / `_flash_3_varlen_hub`) |
+| --- | --- | --- |
+| Step time (s) | 305.11 | 292.46 (**1.04x**) |
+| Rollout time per step (s) | 158.67 | 154.02 (**1.03x**) |
+| DiT forwards (ODE + SDE, GPU-s) | 297.52 (240.38 + 57.14) | 268.97 (216.62 + 52.35, **1.11x**) |
+| Video VAE decode (GPU-s) | 163.01 (33.4%) | 162.49 (35.4%) |
+| Recompute / update / sync (s) | 31.31 / 101.15 / 6.67 | 28.95 / 94.88 / 6.91 |
+| Per-element mean abs drift | 9.07e-05 | 9.13e-05 |
+| Per-element max abs drift | 4.92e-04 | 5.61e-04 |
+| Importance ratio p50 / p99 | 0.999917 / 0.999980 | 0.999917 / 0.999980 |
+| Entries over the drift threshold | 910 of 2560 (35.5%, fail) | 880 of 2560 (34.4%, fail) |
+| Signed drift at t = 882.35, over | −1.7e-04, 315 of 316 | −1.7e-04, 313 of 316 |
+| Mean training reward, steps 1–5 | 0.663, 0.639, 0.728, 0.676, 0.642 | 0.664, 0.643, 0.735, 0.679, 0.655 |
+
+- **Speed:** FA3 speeds up every transformer phase cleanly (−9.6% rollout DiT GPU time, −7.5% recompute, −6.2% update), but end-to-end step speedup is capped at 1.04x because **video VAE decode is 35.4% of rollout GPU time** and untouched by DiT attention.
+- **Baseline gate** (`capstan gate`): **passed**, `910 → 880` of `2560` over, `z = −0.88`, `p = 0.81`.
+- **Drift:** unchanged timestep by timestep, ruling out SDPA vs FA3 as the cause of Wan 2.2's 35% baseline drift failure rate.
