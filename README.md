@@ -6,7 +6,9 @@ RL post-training for diffusion models spends most of its GPU time sampling traje
 
 ## Results
 
-Proof of concept on **Qwen-Image OCR LoRA** with **MixGRPO** (10 denoising steps, 2-step random SDE window, `true_cfg_scale=4.0`), `verl-omni` `81f3b65`, 5-step runs on Modal H100s (timings averaged over steps 3–5):
+### Image: Qwen-Image OCR LoRA (MixGRPO)
+
+10 denoising steps, 2-step random SDE window, `true_cfg_scale=4.0`, `verl-omni` `81f3b65`, 5-step runs on Modal H100/H200s (timings averaged over steps 3–5):
 
 | Check | Result | Hardware & setup | Details |
 | --- | --- | --- | --- |
@@ -18,7 +20,20 @@ Proof of concept on **Qwen-Image OCR LoRA** with **MixGRPO** (10 denoising steps
 | Root cause of baseline drift | Reproduces at step 0 on 1 GPU. No single bad kernel: `diffusers` vs itself (unpadded vs padded prompt) diverges as much as vs `vllm-omni` (`1.8e-2` vs `2.1e-2` after CFG) across 60 `bf16` blocks. | 1x H100 80 GB HBM3 | [bench/consistency.md](bench/consistency.md) |
 | Batch invariance | Max per-element sampler drift between batch 1 and 16: **1.19e-07** (one `fp32` ULP). | 1x H100 80 GB, step mode | [bench/drift.md](bench/drift.md#batch-invariance) |
 
-**Recommended rollout config:** `step_execution=True`, `max_num_seqs=16`, `enforce_eager=True`.
+**Recommended Qwen-Image rollout config:** `step_execution=True`, `max_num_seqs=16`, `enforce_eager=True`.
+
+### Video: Wan 2.2 5B T2V (DanceGRPO)
+
+`Wan2.2-TI2V-5B-Diffusers`, 256 videos/step (`704×1280`, 8 frames), 10 denoising steps, `true_cfg_scale=5.0`, `dance_sde`, 2-step SDE window, full-parameter 5B training, HPSv3 reward, `verl-omni` `81f3b65` (`v1` trainer), 5-step runs (timings averaged over steps 3–5):
+
+| Check | Result | Hardware & setup | Details |
+| --- | --- | --- | --- |
+| Baseline profile & drift | Rollout is **49.7%** of a 282.4 s step (update 35.3%, recompute 11.6%, full-5B sync 1.0%). **Video VAE decode is 30.7%** of rollout GPU time (vs 0.8% on Qwen-Image). Drift **fails**: **35.1%** (898 / 2560) over `1e-4`, reaching 99.1% at `t = 882`. | 4x H100 80 GB SXM5 (Lambda), `TORCH_SDPA` / `native` | [bench/wan22.md](bench/wan22.md) |
+| Matched FA3 attention | DiT rollout **1.11x** faster (297.5 → 269.0 GPU-s), step 305.1 → 292.5 s (**1.04x**). Drift unchanged (910 → 880 / 2560 over; baseline gate passes, `p = 0.81`). | 4x H100 80 GB HBM3 (Modal), SDPA vs FA3, same host | [bench/wan22.md](bench/wan22.md) |
+| Fast Video VAE (`CAPSTAN_FAST_VAE=bf16-compile`) | Isolated decode **2.69x** faster on 1x H100 (`PSNR 54.7 dB`, HPSv3 group corr `r = 0.989`). End-to-end on 4x H100: `rollout/decode` 146.7 → 105.9 GPU-s (**1.39x**), rollout 136.1 → 125.5 s (**1.08x**), step 277.9 → 266.2 s (**1.04x**); gate passes (`905 → 824 / 2560`, `p = 0.992`). | 4x H100 80 GB HBM3 (Modal), both FA3, same host | [bench/wan22.md](bench/wan22.md) |
+| No `torch.compile` in rollout | **5.1x fewer** drift failures (33.5% → 6.5%, 857 → 167 / 2560; −45% mean abs drift; gate passes `z = −24.11`), +1.3% steady-state step time (step 1 is 16 s faster). | 4x H200 143 GB (Modal), `enforce_eager=True`, same host | [bench/wan22.md](bench/wan22.md) |
+
+**Recommended Wan 2.2 rollout config:** `attn_backend=_flash_3_varlen_hub`, `rollout_attn_backend=FLASH_ATTN_3_HUB`, `enforce_eager=True`, `CAPSTAN_FAST_VAE=bf16-compile`.
 
 Notes on reading the numbers:
 - **Per-element drift:** `verl-omni`'s per-step log-prob is already a mean over latent elements. Drift is `trainer - rollout` per `(sample, SDE step)`, and the importance ratio is `exp(trainer - rollout)` (trainer in the numerator).
@@ -27,11 +42,11 @@ Notes on reading the numbers:
 
 ## What it does
 
-- **Profiler (`capstan run`, `capstan report`):** Hooks `verl-omni` timers and `vllm-omni`'s diffusion pipeline (via a `vllm.general_plugins` entry point, no fork) to split each training step into rollout, reward, recompute, update, sync, and idle—and splits rollout GPU time into text encode, ODE steps, SDE-window steps, and VAE decode.
+- **Profiler (`capstan run`, `capstan report`):** Hooks `verl-omni` timers (both v0 and `v1` trainers) and `vllm-omni`'s `DiffusionModelRunner` (via a `vllm.general_plugins` entry point, no fork, works on any diffusion pipeline) to split each step into rollout, reward, recompute, update, sync, and idle—and splits rollout GPU time into text encode, ODE steps, SDE-window steps, and VAE decode.
 - **Numerics check (`capstan report`, `capstan gate`):** Records rollout and trainer log-probs per step plus batch invariance across batch sizes.
   - **Absolute threshold** (fixed before the first real run): `|ratio − 1| ≤ 1e-4` for at least 99% of `(sample, SDE step)` entries. `1e-4` is the recipe's own PPO clip window (`diffusion_loss.clip_ratio`).
-  - **Baseline gate** (fixed Nov 29, 2026, after the batching and eager runs and checked against them afterwards): because the stock recipe already fails the absolute bar, `capstan gate <before> <after>` fails an optimisation if it produces significantly more entries over `1e-4` than its paired same-host baseline (one-sided two-proportion z-test, `p < 0.05`).
-- **Optimisations:** Driven by the profile, measured in paired same-host runs, and gated by the drift check.
+  - **Baseline gate** (fixed Nov 29, 2026, after the batching and eager runs and checked against them afterwards): because stock recipes already fail the absolute bar, `capstan gate <before> <after>` fails an optimisation if it produces significantly more entries over `1e-4` than its paired same-host baseline (one-sided two-proportion z-test, `p < 0.05`).
+- **Optimisations:** Driven by the profile, measured in paired same-host runs, and gated by the drift check—including opt-in `CAPSTAN_FAST_VAE=bf16-compile` inside Capstan's `vllm-omni` plugin for video VAE decode.
 
 ## Quickstart
 
@@ -82,13 +97,13 @@ modal run bench/modal_app.py::run --job eager-pair --name eager      # 4x H100 c
 
 ## Status, limitations, and roadmap
 
-**Tested:** Qwen-Image OCR LoRA MixGRPO on 4x H100 (Modal, `verl-omni` `81f3b65`, 5 steps), 1x H100 for batch invariance / consistency / per-block hooks, and tiny random-weight models on 1x A10/A10G.
+**Tested:** Qwen-Image OCR LoRA MixGRPO (4x H100, 1x H200 FP8 probe, 1x H100 consistency/blocks/batch-invariance), Wan 2.2 5B full-parameter video DanceGRPO (4x H100/H200, 1x H100 VAE probe), and tiny random-weight models on 1x A10/A10G — all on `verl-omni` `81f3b65`, 5-step runs.
 
-**Untested:** Other models, frameworks, or GPUs; full-parameter training; multi-node; runs longer than 5 steps; held-out reward evaluation. The two optimisations are each measured on one host pair and may not transfer to other recipes or hardware. The run steps have only been verified end-to-end by the author (and a fresh-environment check of the Modal `dry` job).
+**Untested:** Other frameworks or GPUs; multi-node; runs longer than 5 steps; held-out reward evaluation. Each optimisation is measured on one host pair and may not transfer to other recipes or hardware.
 
 **Roadmap (not built yet):**
-- Generalize beyond `QwenImagePipelineWithLogProb` to other diffusion/flow image and video DiTs
-- FP8 (and experimental FP4) rollout paths gated by the same numerics check
+- Batched rollout (`step_execution` / CFG batching) for Wan 2.2 video DiTs
+- Per-channel / block-wise FP8 (and experimental FP4) rollout paths gated by the same numerics check
 - Streaming audio / TTS and state-space models
 - Dedicated rollout kernels, engine, and weight-sync path
 - Adapters for `verl`, `prime-rl`, `SkyRL`, and `TRL`
