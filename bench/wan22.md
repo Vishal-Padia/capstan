@@ -86,14 +86,16 @@ Overrides for the FA3 half (both sides must match per `verl-omni`'s `validate_at
 
 Because VAE decode runs *after* denoising (only to produce decoded video frames for HPSv3 reward), it introduces **zero policy log-prob drift** by construction.
 
-| Config | Warmup (s) | Median s/video | Speedup | PSNR vs fp32 (dB) | MAE (/255) | HPSv3 mean | Max \|ΔHPSv3\| | Group adv corr r |
+**Correction (Dec 3, 2026):** the `fp32` row is diffusers' `AutoencoderKLWan` loaded in fp32 by the probe, not what the rollout runs. In `verl-omni` `81f3b65` the rollout's VAE is already **bf16**: `vllm-omni`'s `Wan22Pipeline` loads it with `od_config.dtype`, which comes from `actor_rollout_ref.rollout.dtype` (default `bfloat16`, logged as such in these runs). The rollout-relevant comparison is `bf16` → `bf16-compile`: **1.48x** (`0.477 → 0.323 s/video`). The probe also calls diffusers directly, so it does not include the Wan VAE fast path that `vllm-omni` installs on loaded Wan VAEs.
+
+| Config | Warmup (s) | Median s/video | Speedup vs fp32 | PSNR vs fp32 (dB) | MAE (/255) | HPSv3 mean | Max \|ΔHPSv3\| | Group adv corr r |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `fp32` (stock) | 0.91 | 0.871 | **1.00x** | ref | 0 | 0.8084 | 0.00000 | 1.000000 |
+| `fp32` (diffusers reference, not the rollout's dtype) | 0.91 | 0.871 | **1.00x** | ref | 0 | 0.8084 | 0.00000 | 1.000000 |
 | `bf16` | 0.49 | 0.477 | **1.83x** | 54.19 | 0.192 | 0.8097 | 0.01825 | 0.993534 |
 | `bf16-compile` | 44.10 | 0.323 | **2.69x** | 54.70 | 0.179 | 0.8072 | 0.01227 | 0.988557 |
 | `bf16-batch4` | 1.92 | 0.478 | **1.82x** | 54.19 | 0.192 | 0.8148 | 0.01706 | 0.992891 |
 
-- **`bf16-compile` (`torch.compile(vae.decode)`) speeds up Video VAE decode 2.69x** (`0.871 → 0.323 s/video`) with visually indistinguishable frames (`PSNR = 54.70 dB`, `MAE = 0.179 / 255`) and near-identical HPSv3 group advantages (`r = 0.989`).
+- **`torch.compile(vae.decode)` speeds up bf16 Video VAE decode 1.48x** (`0.477 → 0.323 s/video`). Against the fp32 diffusers reference it is 2.69x, but the rollout never runs fp32. Frames stay visually indistinguishable from fp32 (`PSNR = 54.70 dB`, `MAE = 0.179 / 255`) with near-identical HPSv3 group advantages (`r = 0.989`).
 - `bf16-batch4` gives the same `1.82x` as `bf16` batch 1, confirming 3D video VAE decode already saturates H100 compute at batch 1.
 
 ## Paired: `CAPSTAN_FAST_VAE=bf16-compile` on 4x H100 (one host)
@@ -102,7 +104,9 @@ Both halves in **one container on one host**: 4x NVIDIA H100 80 GB HBM3 (Modal, 
 
 The change is one opt-in env var: `CAPSTAN_FAST_VAE=bf16-compile`, which casts `pipeline.vae` to `bfloat16` and wraps `pipeline.vae.decode` with `torch.compile` inside Capstan's `vllm-omni` plugin.
 
-| Measure | Before (`fa3-fp32vae`) | After (`fa3-bf16vae`) |
+**Correction (Dec 3, 2026):** the run names say `fp32vae`, but the "before" VAE was already bf16 (see the correction above), so the cast is a no-op here and the measured speedup comes from `torch.compile` of `vae.decode` alone. We did not check whether `vllm-omni`'s Wan VAE fast path was active in either half.
+
+| Measure | Before (`fa3-fp32vae`, bf16 VAE) | After (`fa3-bf16vae`, bf16 VAE + compile) |
 | --- | --- | --- |
 | Step time (s) | 277.91 | 266.18 (**1.04x**, −11.7 s) |
 | Rollout time per step (s) | 136.14 | 125.52 (**1.08x**, −10.6 s) |
