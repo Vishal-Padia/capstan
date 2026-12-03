@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import select
@@ -239,6 +240,48 @@ FP8_CONFIGS = {
     ],
 }
 
+
+def _quant(cfg):
+    return [
+        "actor_rollout_ref.rollout.enforce_eager=True",
+        f"+actor_rollout_ref.rollout.engine_kwargs.vllm_omni.diffusion_quantization_config='{cfg}'",
+    ]
+
+
+# Finer-grained W8A8 that vllm-omni 6039984 can do online on CUDA. Per-channel and block-wise FP8 weights need a
+# serialized checkpoint there (online blocks are ROCm-only), so int8 is the per-channel-weight, per-token-activation
+# option. img_mlp is vllm-omni's documented sensitive layer for Qwen-Image.
+FP8_FINE_CONFIGS = {
+    "bf16-eager": FP8_CONFIGS["bf16-eager"],
+    "fp8-eager": FP8_CONFIGS["fp8-eager"],
+    "fp8-skip-img-mlp": _quant(
+        '{"transformer":{"method":"fp8","activation_scheme":"dynamic","ignored_layers":["img_mlp"]}}'
+    ),
+    "int8-eager": _quant('{"transformer":{"method":"int8","activation_scheme":"dynamic"}}'),
+    "int8-skip-img-mlp": _quant(
+        '{"transformer":{"method":"int8","activation_scheme":"dynamic","ignored_layers":["img_mlp"]}}'
+    ),
+}
+# vLLM's is_layer_skipped matches exact layer names, so ["img_mlp"] above skips nothing. Qwen-Image's blocks are
+# built as "transformer_blocks.{i}" (60 of them); the root is listed both with and without "transformer.".
+IMG_MLP_LAYERS = [
+    f"{root}transformer_blocks.{i}.img_mlp.{lin}"
+    for root in ("", "transformer.")
+    for i in range(60)
+    for lin in ("net.0.proj", "net.2")
+]
+INT8_SKIP_CONFIGS = {
+    "bf16-eager": FP8_CONFIGS["bf16-eager"],
+    "int8-eager": FP8_FINE_CONFIGS["int8-eager"],
+    "int8-skip-img-mlp-full": _quant(
+        json.dumps(
+            {"transformer": {"method": "int8", "activation_scheme": "dynamic", "ignored_layers": IMG_MLP_LAYERS}},
+            separators=(",", ":"),
+        )
+    ),
+}
+PROBE_CONFIGS = {"fp8": FP8_CONFIGS, "fine": FP8_FINE_CONFIGS, "int8-skip": INT8_SKIP_CONFIGS}
+
 # Workaround for upstream vllm-omni bug in DiffusersPipelineLoader._init_from_load_format:
 # custom_pipeline builds the model on CPU (so online-FP8 linear weights start on meta with restore_device=cpu)
 # and then calls model.to(target_device), crashing with "Cannot copy out of meta tensor".
@@ -263,6 +306,9 @@ def _patch(mod):
                     for m in model.modules():
                         if getattr(getattr(m, "quant_method", None), "uses_meta_device", False):
                             get_layerwise_info(m).restore_device = target_device
+                        # vllm-omni's online int8 keeps its own materialize device, captured as CPU here.
+                        if hasattr(m, "_load_device"):
+                            m._load_device = target_device
                     model._apply(lambda t: t if t.device.type == "meta" else t.to(target_device))
                 else:
                     model.to(target_device)
@@ -326,7 +372,8 @@ def consistency(name: str):
 # 1x H100 FP8 probe: measures steady-state denoising speed, drift vs BF16 diffusers trainer, and Qwen3-VL OCR quality
 # across bf16-eager, fp8-eager, and fp8-compile on one host before spending on a 4x H100 training run.
 @app.function(gpu="H100", volumes={"/vol": volume}, timeout=2 * 3600)
-def fp8_probe(name: str):
+def fp8_probe(name: str, configs: str = "fp8"):
+    configs = PROBE_CONFIGS[configs]
     out = Path(f"/vol/runs/{name}")
     scratch = Path(f"/vol/scratch/{name}")
     scratch.mkdir(parents=True, exist_ok=True)
@@ -338,7 +385,7 @@ def fp8_probe(name: str):
     cons = ["python", "/capstan/bench/consistency.py"]
     probe = ["python", "/capstan/bench/fp8_probe.py"]
     pairs = []
-    for config, overrides in FP8_CONFIGS.items():
+    for config, overrides in configs.items():
         traj = scratch / f"{config}.pt"
         phases = out / f"{config}_phases"
         if not traj.exists():
@@ -362,7 +409,7 @@ def fp8_probe(name: str):
         cmd = [*probe, "ocr", "--reward-model", "/vol/Qwen3-VL-8B-Instruct", "--out", str(out), *pairs]
         stream(cmd, out / "ocr.log", cwd="/verl-omni")
         volume.commit()
-    cmd = [*probe, "summary", "--out", str(out), *FP8_CONFIGS.keys()]
+    cmd = [*probe, "summary", "--out", str(out), *configs.keys()]
     report = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
     print(report, flush=True)
     volume.commit()
@@ -593,6 +640,8 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "eager-pair": lambda: mixgrpo_pair.remote(name, steps, "eager"),
         "consistency": lambda: consistency.remote(name),
         "fp8-probe": lambda: fp8_probe.remote(name),
+        "fp8-fine-probe": lambda: fp8_probe.remote(name, "fine"),
+        "int8-skip-probe": lambda: fp8_probe.remote(name, "int8-skip"),
         "blocks": lambda: blocks.remote(name),
     }
     try:
