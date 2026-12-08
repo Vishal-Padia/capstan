@@ -165,21 +165,24 @@ def stage_wan22():
     log("staged wan22")
 
 
-@app.function(gpu="A10G", volumes={"/vol": volume}, timeout=2400)
-def dry(name: str, step_mode: bool = False):
+# Two GPUs, so FSDP really shards: one GPU hides sharding bugs (fast-train-dry-1 passed a path that fails on 4).
+@app.function(gpu="A10G:2", volumes={"/vol": volume}, timeout=2400)
+def dry(name: str, step_mode: bool = False, fast_train: str = ""):
     log(f"tiny MixGRPO dry run, {'step' if step_mode else 'request'} mode, 3 steps")
     env = {
         "WORKSPACE": "/vol",
-        "NUM_GPUS": "1",
+        "NUM_GPUS": "2",
         "REWARD_TP": "1",
         "STEPS": "3",
         "SKIP": "0",
         "MODEL": "/models/tiny-random/Qwen-Image",
         "REWARD_MODEL": "/models/tiny-random/qwen3-vl",
+        **({"CAPSTAN_FAST_TRAIN": fast_train} if fast_train else {}),
     }
     record_host(f"/vol/runs/{name}")
+    overrides = TINY + (STEP_MODE if step_mode else []) + ([FSDP2] if fast_train else [])
     try:
-        return run_recipe(f"/vol/runs/{name}", env, TINY + (STEP_MODE if step_mode else []))
+        return run_recipe(f"/vol/runs/{name}", env, overrides)
     finally:
         volume.commit()
 
@@ -460,13 +463,38 @@ def blocks(name: str, traj: str = "c4-consistency/stock.pt"):
     return "\n".join(tables)
 
 
-def qwen_image(out, steps, overrides):
-    log(f"Qwen-Image MixGRPO on 4x H100, {steps} steps, overrides {overrides} -> {out}")
+TRAIN_STEP_VARIANTS = {
+    "bf16": [],
+    "addmm": ["--lora", "addmm"],
+    "compile": ["--compile"],
+    "addmm-compile": ["--lora", "addmm", "--compile"],
+}
+
+
+@app.function(gpu="H100", volumes={"/vol": volume}, timeout=3600)
+def train_step(name: str, traj: str = "c4-consistency/stock.pt"):
+    out = Path(f"/vol/runs/{name}")
+    record_host(out)
+    for variant, args in TRAIN_STEP_VARIANTS.items():
+        if (out / f"{variant}.json").exists():
+            continue
+        log(f"train step: {variant}")
+        cmd = ["python", "/capstan/bench/train_step.py", "--model", "/vol/Qwen-Image", "--traj", f"/vol/runs/{traj}"]
+        try:
+            stream([*cmd, "--out", str(out / f"{variant}.json"), *args], out / f"{variant}.log", cwd="/verl-omni")
+        except RuntimeError as e:
+            log(f"{variant} failed: {e}")
+        volume.commit()
+
+
+def qwen_image(out, steps, overrides, extra_env=None):
+    log(f"Qwen-Image MixGRPO on 4x H100, {steps} steps, overrides {overrides}, env {extra_env} -> {out}")
     env = {
         "WORKSPACE": "/vol",
         "STEPS": str(steps),
         "MODEL": "/vol/Qwen-Image",
         "REWARD_MODEL": "/vol/Qwen3-VL-8B-Instruct",
+        **(extra_env or {}),
     }
     try:
         # Committing after every step means a timeout or crash still leaves the finished steps on the volume.
@@ -591,20 +619,33 @@ def wan22_pair(name: str, steps: int = 5, second: str = "fa3", batch_size: int =
     return "\n".join(reports)
 
 
+STEP_EAGER = [*STEP_MODE, "actor_rollout_ref.rollout.enforce_eager=True"]
+FSDP2 = "actor_rollout_ref.actor.strategy=fsdp2"
+ADDMM = {"CAPSTAN_FAST_TRAIN": "addmm"}
+
 PAIRS = {
-    "step": [("request", []), ("step", STEP_MODE)],
-    "eager": [("step", STEP_MODE), ("step-eager", [*STEP_MODE, "actor_rollout_ref.rollout.enforce_eager=True"])],
+    "step": [("request", [], {}), ("step", STEP_MODE, {})],
+    "eager": [("step", STEP_MODE, {}), ("step-eager", STEP_EAGER, {})],
+    # addmm needs FSDP2: FSDP1 wraps each LoRA linear separately, and the patch then falls back to PEFT.
+    # The compile arm is verl-omni's own trainer regional compile, kept as the measured negative result.
+    "fast-train": [
+        ("base", STEP_EAGER, {}),
+        ("fsdp2-addmm", [*STEP_EAGER, FSDP2], ADDMM),
+        ("fsdp2-compile", [*STEP_EAGER, FSDP2, "actor_rollout_ref.model.use_regional_compile=True"], {}),
+    ],
 }
 
 
 # Before then after in one container, so a before/after shares one host: separate containers can land on
 # hosts whose offload-heavy phases differ by tens of percent.
-@app.function(gpu="H100:4", memory=262144, volumes={"/vol": volume}, timeout=4 * 3600)
+@app.function(gpu="H100:4", memory=262144, volumes={"/vol": volume}, timeout=6 * 3600)
 def mixgrpo_pair(name: str, steps: int = 5, second: str = "step"):
     record_host(f"/vol/runs/{name}")
     reports = []
-    for mode, overrides in PAIRS[second]:
-        reports.append(qwen_image(f"/vol/runs/{name}/{mode}", steps, overrides))
+    for mode, overrides, extra_env in PAIRS[second]:
+        if (Path(f"/vol/runs/{name}/{mode}") / "drift.md").exists():
+            continue
+        reports.append(qwen_image(f"/vol/runs/{name}/{mode}", steps, overrides, extra_env))
         subprocess.run(["ray", "stop", "--force"], capture_output=True)
     return "\n".join(reports)
 
@@ -638,11 +679,14 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "wan22-vae-probe": lambda: wan22_vae_probe.remote(name),
         "mixgrpo-pair": lambda: mixgrpo_pair.remote(name, steps),
         "eager-pair": lambda: mixgrpo_pair.remote(name, steps, "eager"),
+        "fast-train-dry": lambda: dry.remote(name, True, "addmm"),
+        "fast-train-pair": lambda: mixgrpo_pair.remote(name, steps, "fast-train"),
         "consistency": lambda: consistency.remote(name),
         "fp8-probe": lambda: fp8_probe.remote(name),
         "fp8-fine-probe": lambda: fp8_probe.remote(name, "fine"),
         "int8-skip-probe": lambda: fp8_probe.remote(name, "int8-skip"),
         "blocks": lambda: blocks.remote(name),
+        "train-step": lambda: train_step.remote(name),
     }
     try:
         jobs[job]()
