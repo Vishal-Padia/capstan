@@ -29,3 +29,51 @@ Half the GPU time in the stock update is elementwise kernels, not GEMMs. PEFT's 
 - Not separated: this run has no FSDP2-only arm, and base update time differs between containers (113.18 s in an earlier pair on the same image, where FSDP2 alone gave 94.11 s), so how much of the 1.48x is FSDP2 and how much is `addmm` is not measured.
 
 ¹ Run with a since-removed `CAPSTAN_FAST_TRAIN=emulate` option that set `torch._inductor.config.emulate_precision_casts = True` in the trainer workers; its log confirmed the setting took effect.
+
+## Fused QK RMSNorm + RoPE (`CAPSTAN_FAST_TRAIN=addmm,qknorm`)
+
+### Where the remaining time goes
+
+[`elementwise.py`](elementwise.py) runs blocks 0, 30 and 59 forward and backward on real activations (batch 16, `addmm` LoRA, FA3, no checkpointing) and labels every op with the source line that issued it; backward ops take the forward line from anomaly mode's traceback. 1x NVIDIA H100 80GB HBM3, driver `620.70.06`, diffusers `0.43.0`, torch `2.14.0+cu130`. Share of block 30's GPU time (blocks 0 and 59 within 0.1 pt):
+
+| Source | Share |
+| --- | --- |
+| GEMMs (base + LoRA) | 46.5% |
+| QK RMSNorm (`normalization.py:517–524`) | 19.7% |
+| RoPE (`transformer_qwenimage.py:137–141`) | 6.4% |
+| Attention | 6.0% |
+| adaLN modulate | 3.4% |
+| `addmm` grad-x add | 3.3% |
+| GELU | 2.6% |
+| gated residuals | 2.4% |
+| varlen packing | 2.3% |
+
+The QK RMSNorm and the RoPE after it run back to back on the same tensors, as a chain of separate casts, squares, reductions and multiplies.
+
+### The kernel
+
+[`capstan/qk_norm_rope.py`](../capstan/qk_norm_rope.py) fuses each QK RMSNorm with its RoPE into one Triton kernel for forward and one for backward. Each step rounds where eager rounds, so the result is bit-identical to eager, not merely close. Two details depend on how the PyTorch build was compiled and are hardcoded from measurement: the add order of the mean over `head_dim` (32 threads each sum 4 adjacent values, then fold halves), and which product nvcc fused into an fma in the complex multiply. `python -m capstan.qk_norm_rope` re-measures them and fails if they no longer match.
+
+The bit-exact check (`elementwise.py --patch capstan.qk_norm_rope:install`) runs attention through the deterministic math backend, since FA3's backward differs run to run, and requires every output and gradient to match eager exactly. Its `--selftest` passes a same-math rewrite and catches an fp32-intermediate variant.
+
+### Results
+
+Bit-exact on blocks 0, 30 and 59 (outputs, input grads, all LoRA weight grads). Block forward + backward with FA3: 32.68 → 25.04 ms (block 0), 32.80 → 24.98 ms (block 30), 32.78 → 25.33 ms (block 59).
+
+One trainer micro-step ([`train_step.py`](train_step.py), same setup as above with checkpointing, one container):
+
+| Variant | Time per step | Useful MFU | Bit-exact to eager |
+| --- | --- | --- | --- |
+| PEFT LoRA | 5.997 s | 16.1% | yes |
+| `addmm` | 5.606 s | 17.2% | no (passes drift gate) |
+| `addmm` + fused QK norm/RoPE | 4.397 s | 21.9% | yes, vs `addmm` |
+| `addmm` + per-block `torch.compile` | 4.022 s | 24.0% | no (fails drift gate) |
+
+End to end, `modal run bench/modal_app.py::run --job qknorm-pair`: 4x NVIDIA H200 143GB, driver `620.70.06`, `verl-omni` `81f3b65`, step mode with `enforce_eager=True`, FSDP2, 5 steps, steps 3–5, both arms in one container. Run on Dec 8, 2026.
+
+| Arm | Update | Recompute | Step | Over `1e-4` | Gate |
+| --- | --- | --- | --- | --- | --- |
+| FSDP2 + `addmm` | 85.78 s | 27.89 s | 302.47 s | 113 / 5120 | ref |
+| FSDP2 + `addmm` + fused QK norm/RoPE | 73.05 s (**1.17x**) | 24.58 s (**1.13x**) | 290.41 s (**1.04x**) | 93 / 5120 | **passes**, `p = 0.92` |
+
+The over-threshold counts differ although the trainer is bit-exact because the rollout side does not reproduce run to run. This arm ran on H200 where the `addmm` pair above ran on H100, so the two pairs are not combined into one number here.

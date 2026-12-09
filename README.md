@@ -20,8 +20,9 @@ RL post-training for diffusion models spends most of its GPU time sampling traje
 | Root cause of baseline drift | Reproduces at step 0 on 1 GPU. No single bad kernel: `diffusers` vs itself (unpadded vs padded prompt) diverges as much as vs `vllm-omni` (`1.8e-2` vs `2.1e-2` after CFG) across 60 `bf16` blocks. | 1x H100 80 GB HBM3 | [bench/consistency.md](bench/consistency.md) |
 | Batch invariance | Max per-element sampler drift between batch 1 and 16: **1.19e-07** (one `fp32` ULP). | 1x H100 80 GB, step mode | [bench/drift.md](bench/drift.md#batch-invariance) |
 | Fast LoRA trainer (`CAPSTAN_FAST_TRAIN=addmm` + FSDP2) | Update 137.1 → 92.4 s (**1.48x**); step 366.6 → 322.9 s (**1.14x**). Drift gate passes (102 → 113 / 5120, `p = 0.224`). Trainer `torch.compile` rejected: no faster, gate fails (324 / 5120, `p = 2.2e-28`). | 4x H100 80 GB HBM3, step mode with `enforce_eager=True`, same host | [bench/trainer.md](bench/trainer.md) |
+| Fused QK RMSNorm + RoPE (`CAPSTAN_FAST_TRAIN=addmm,qknorm`) | Triton kernel, **bit-exact** to eager forward and backward. Update 85.8 → 73.1 s (**1.17x**), recompute 27.9 → 24.6 s (**1.13x**), step 302.5 → 290.4 s (**1.04x**) on top of FSDP2 + `addmm`. Drift gate passes (113 → 93 / 5120, `p = 0.92`). | 4x H200 143 GB, step mode with `enforce_eager=True`, same host | [bench/trainer.md](bench/trainer.md#fused-qk-rmsnorm--rope-capstan_fast_trainaddmmqknorm) |
 
-**Recommended Qwen-Image rollout config:** `step_execution=True`, `max_num_seqs=16`, `enforce_eager=True`. **Trainer:** `actor_rollout_ref.actor.strategy=fsdp2` with `CAPSTAN_FAST_TRAIN=addmm`.
+**Recommended Qwen-Image rollout config:** `step_execution=True`, `max_num_seqs=16`, `enforce_eager=True`. **Trainer:** `actor_rollout_ref.actor.strategy=fsdp2` with `CAPSTAN_FAST_TRAIN=addmm,qknorm`.
 
 ### Video: Wan 2.2 5B T2V (DanceGRPO)
 
