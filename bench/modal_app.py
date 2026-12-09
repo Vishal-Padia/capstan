@@ -468,6 +468,7 @@ TRAIN_STEP_VARIANTS = {
     "addmm": ["--lora", "addmm"],
     "compile": ["--compile"],
     "addmm-compile": ["--lora", "addmm", "--compile"],
+    "addmm-qknorm": ["--lora", "addmm", "--qknorm"],
 }
 
 
@@ -484,6 +485,19 @@ def train_step(name: str, traj: str = "c4-consistency/stock.pt"):
             stream([*cmd, "--out", str(out / f"{variant}.json"), *args], out / f"{variant}.log", cwd="/verl-omni")
         except RuntimeError as e:
             log(f"{variant} failed: {e}")
+        volume.commit()
+
+
+@app.function(gpu="H100", volumes={"/vol": volume}, timeout=3600)
+def elementwise(name: str, traj: str = "c4-consistency/stock.pt"):
+    out = Path(f"/vol/runs/{name}")
+    record_host(out)
+    stream(["python", "-m", "capstan.qk_norm_rope"], out / "elementwise.log", cwd="/verl-omni")
+    cmd = ["python", "/capstan/bench/elementwise.py", "--model", "/vol/Qwen-Image", "--traj", f"/vol/runs/{traj}"]
+    try:
+        args = ["--selftest", "--patch", "capstan.qk_norm_rope:install", "--out", str(out / "elementwise.json")]
+        stream([*cmd, *args], out / "elementwise.log", cwd="/verl-omni")
+    finally:
         volume.commit()
 
 
@@ -633,6 +647,11 @@ PAIRS = {
         ("fsdp2-addmm", [*STEP_EAGER, FSDP2], ADDMM),
         ("fsdp2-compile", [*STEP_EAGER, FSDP2, "actor_rollout_ref.model.use_regional_compile=True"], {}),
     ],
+    # The fused arm runs first so a failure in the Ray workers shows within minutes.
+    "qknorm": [
+        ("fsdp2-addmm-qknorm", [*STEP_EAGER, FSDP2], {"CAPSTAN_FAST_TRAIN": "addmm,qknorm"}),
+        ("fsdp2-addmm", [*STEP_EAGER, FSDP2], ADDMM),
+    ],
 }
 
 
@@ -645,8 +664,10 @@ def mixgrpo_pair(name: str, steps: int = 5, second: str = "step"):
     for mode, overrides, extra_env in PAIRS[second]:
         if (Path(f"/vol/runs/{name}/{mode}") / "drift.md").exists():
             continue
-        reports.append(qwen_image(f"/vol/runs/{name}/{mode}", steps, overrides, extra_env))
+        # Also before the first arm: a cancelled call leaves its Ray cluster holding the GPUs, and Modal can reuse
+        # that warm container for the next call.
         subprocess.run(["ray", "stop", "--force"], capture_output=True)
+        reports.append(qwen_image(f"/vol/runs/{name}/{mode}", steps, overrides, extra_env))
     return "\n".join(reports)
 
 
@@ -681,12 +702,14 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "eager-pair": lambda: mixgrpo_pair.remote(name, steps, "eager"),
         "fast-train-dry": lambda: dry.remote(name, True, "addmm"),
         "fast-train-pair": lambda: mixgrpo_pair.remote(name, steps, "fast-train"),
+        "qknorm-pair": lambda: mixgrpo_pair.remote(name, steps, "qknorm"),
         "consistency": lambda: consistency.remote(name),
         "fp8-probe": lambda: fp8_probe.remote(name),
         "fp8-fine-probe": lambda: fp8_probe.remote(name, "fine"),
         "int8-skip-probe": lambda: fp8_probe.remote(name, "int8-skip"),
         "blocks": lambda: blocks.remote(name),
         "train-step": lambda: train_step.remote(name),
+        "elementwise": lambda: elementwise.remote(name),
     }
     try:
         jobs[job]()

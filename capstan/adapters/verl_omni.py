@@ -104,9 +104,18 @@ def _addmm_lora(original):
     return forward
 
 
+def _qknorm():
+    from capstan.qk_norm_rope import install
+
+    install()
+
+
 def install():
-    if os.environ.get("CAPSTAN_FAST_TRAIN") == "addmm":
+    fast = set(os.environ.get("CAPSTAN_FAST_TRAIN", "").split(","))
+    if "addmm" in fast:
         when_imported("peft.tuners.lora.layer", lambda m: wrap(m.Linear, "forward", _addmm_lora))
+    if "qknorm" in fast:
+        when_imported("diffusers.models.transformers.transformer_qwenimage", lambda m: _qknorm())
     if not os.environ.get("CAPSTAN_OUT"):
         return
     when_imported("verl.utils.tracking", lambda m: wrap(m.Tracking, "log", _log))

@@ -80,25 +80,13 @@ def category(name):
     return "elementwise/other"
 
 
-def main():
-    p = argparse.ArgumentParser(description="One trainer update micro-step of Qwen-Image LoRA, timed and profiled.")
-    p.add_argument("--model", required=True)
-    p.add_argument("--traj", required=True)
-    p.add_argument("--batch", type=int, default=16)
-    p.add_argument("--backend", default="_flash_3_varlen_hub")
-    p.add_argument("--no-ckpt", action="store_true")
-    p.add_argument("--lora", choices=["peft", "addmm"], default="peft")
-    p.add_argument("--compile", action="store_true", help="torch.compile each transformer block")
-    p.add_argument("--iters", type=int, default=5)
-    p.add_argument("--out", required=True)
-    a = p.parse_args()
-
-    model = QwenImageTransformer2DModel.from_pretrained(a.model, subfolder="transformer", torch_dtype=torch.bfloat16)
+def build(path, lora, compile, backend):
+    model = QwenImageTransformer2DModel.from_pretrained(path, subfolder="transformer", torch_dtype=torch.bfloat16)
     model.requires_grad_(False)
     model.add_adapter(LoraConfig(r=64, lora_alpha=128, target_modules=TARGETS, init_lora_weights="gaussian"))
     # verl-omni's FSDP mixed precision computes LoRA in bf16; PEFT alone would upcast the adapters to fp32.
     model = model.to(torch.bfloat16).cuda().train()
-    if a.lora == "addmm":
+    if lora == "addmm":
         from peft.tuners.lora.layer import Linear
 
         # Gaussian init leaves B at zero, which would hide a wrong LoRA path; check against PEFT with B nonzero.
@@ -116,10 +104,32 @@ def main():
             torch.testing.assert_close(_addmm_lora(no_fallback)(layer, x), ref, rtol=2e-2, atol=2e-2)
             wrap(Linear, "forward", _addmm_lora)
         print("addmm LoRA matches PEFT")
-    if a.compile:
+    if compile:
         for block in model.transformer_blocks:
             block.compile()
-    model.set_attention_backend(a.backend)
+    model.set_attention_backend(backend)
+    return model
+
+
+def main():
+    p = argparse.ArgumentParser(description="One trainer update micro-step of Qwen-Image LoRA, timed and profiled.")
+    p.add_argument("--model", required=True)
+    p.add_argument("--traj", required=True)
+    p.add_argument("--batch", type=int, default=16)
+    p.add_argument("--backend", default="_flash_3_varlen_hub")
+    p.add_argument("--no-ckpt", action="store_true")
+    p.add_argument("--lora", choices=["peft", "addmm"], default="peft")
+    p.add_argument("--compile", action="store_true", help="torch.compile each transformer block")
+    p.add_argument("--qknorm", action="store_true", help="fused QK RMSNorm + RoPE kernel")
+    p.add_argument("--iters", type=int, default=5)
+    p.add_argument("--out", required=True)
+    a = p.parse_args()
+
+    if a.qknorm:
+        from capstan.qk_norm_rope import install
+
+        install()
+    model = build(a.model, a.lora, a.compile, a.backend)
     if not a.no_ckpt:
         model.enable_gradient_checkpointing()
     kw = inputs(a.traj, a.batch)
@@ -154,6 +164,7 @@ def main():
         "ckpt": not a.no_ckpt,
         "lora": a.lora,
         "compile": a.compile,
+        "qknorm": a.qknorm,
         "sec_per_step": sec,
         "useful_tflops": flops / sec / 1e12,
         "useful_mfu": flops / sec / H100_BF16_DENSE,
