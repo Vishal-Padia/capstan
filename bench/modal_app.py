@@ -636,6 +636,7 @@ def wan22_pair(name: str, steps: int = 5, second: str = "fa3", batch_size: int =
 STEP_EAGER = [*STEP_MODE, "actor_rollout_ref.rollout.enforce_eager=True"]
 FSDP2 = "actor_rollout_ref.actor.strategy=fsdp2"
 ADDMM = {"CAPSTAN_FAST_TRAIN": "addmm"}
+FAST_TRAIN = {"CAPSTAN_FAST_TRAIN": "addmm,qknorm"}
 
 PAIRS = {
     "step": [("request", [], {}), ("step", STEP_MODE, {})],
@@ -651,8 +652,13 @@ PAIRS = {
     "rollout-kernels": [("step-eager", STEP_EAGER, {"CAPSTAN_PROFILE_ROLLOUT": "20", "SKIP": "0"})],
     # The fused arm runs first so a failure in the Ray workers shows within minutes.
     "qknorm": [
-        ("fsdp2-addmm-qknorm", [*STEP_EAGER, FSDP2], {"CAPSTAN_FAST_TRAIN": "addmm,qknorm"}),
+        ("fsdp2-addmm-qknorm", [*STEP_EAGER, FSDP2], FAST_TRAIN),
         ("fsdp2-addmm", [*STEP_EAGER, FSDP2], ADDMM),
+    ],
+    # verl-omni's own merged sync: rollout gets base+LoRA as one bf16 weight per layer instead of running the adapter.
+    "merge": [
+        ("merge", [*STEP_EAGER, FSDP2, "actor_rollout_ref.model.lora.merge=True"], FAST_TRAIN),
+        ("adapter", [*STEP_EAGER, FSDP2], FAST_TRAIN),
     ],
 }
 
@@ -706,6 +712,7 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "fast-train-pair": lambda: mixgrpo_pair.remote(name, steps, "fast-train"),
         "qknorm-pair": lambda: mixgrpo_pair.remote(name, steps, "qknorm"),
         "rollout-kernels": lambda: mixgrpo_pair.remote(name, 1, "rollout-kernels"),
+        "merge-pair": lambda: mixgrpo_pair.remote(name, steps, "merge"),
         "consistency": lambda: consistency.remote(name),
         "fp8-probe": lambda: fp8_probe.remote(name),
         "fp8-fine-probe": lambda: fp8_probe.remote(name, "fine"),
