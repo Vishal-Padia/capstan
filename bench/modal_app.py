@@ -655,6 +655,11 @@ PAIRS = {
         ("fsdp2-addmm-qknorm", [*STEP_EAGER, FSDP2], FAST_TRAIN),
         ("fsdp2-addmm", [*STEP_EAGER, FSDP2], ADDMM),
     ],
+    # Stock recipe vs everything README recommends, on one host. The full arm runs first so a failure shows early.
+    "e2e": [
+        ("capstan", [*STEP_EAGER, FSDP2, "actor_rollout_ref.model.lora.merge=True"], FAST_TRAIN),
+        ("stock", [], {}),
+    ],
     # verl-omni's own merged sync: rollout gets base+LoRA as one bf16 weight per layer instead of running the adapter.
     "merge": [
         ("merge", [*STEP_EAGER, FSDP2, "actor_rollout_ref.model.lora.merge=True"], FAST_TRAIN),
@@ -713,6 +718,7 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "qknorm-pair": lambda: mixgrpo_pair.remote(name, steps, "qknorm"),
         "rollout-kernels": lambda: mixgrpo_pair.remote(name, 1, "rollout-kernels"),
         "merge-pair": lambda: mixgrpo_pair.remote(name, steps, "merge"),
+        "e2e-pair": lambda: mixgrpo_pair.remote(name, steps, "e2e"),
         "consistency": lambda: consistency.remote(name),
         "fp8-probe": lambda: fp8_probe.remote(name),
         "fp8-fine-probe": lambda: fp8_probe.remote(name, "fine"),

@@ -12,6 +12,7 @@ RL post-training for diffusion models spends most of its GPU time sampling traje
 
 | Check | Result | Hardware & setup | Details |
 | --- | --- | --- | --- |
+| **End to end: stock → recommended config** | Step 437.9 → 255.0 s (**1.72x**); rollout 235.2 → 87.3 s (**2.69x**), update 1.37x, recompute 1.20x. **3.5x fewer** drift failures (354 → 101 / 5120; baseline gate passes, `z = -12.13`). | 4x H100 80 GB HBM3, one container, Dec 10, 2026 | [bench/before_after.md](bench/before_after.md#end-to-end-stock-recipe--full-capstan-config) |
 | Baseline profile | Rollout is **58.2%** of a 758 s step (update 19.6%, reward 14.3%, recompute 4.8%, sync 3.1%). Transformer forwards are **97.4%** of rollout GPU time. | 4x H100 80 GB, request mode | [bench/profile.md](bench/profile.md) |
 | Baseline drift | **Fails** the 1% bar: **7.2%** of entries (370 / 5120) have \|ratio − 1\| > 1e-4, reaching 44% at `t = 673`. | Same run | [bench/drift.md](bench/drift.md) |
 | Batched rollout | Rollout 294.7 → 104.3 s (**2.83x**); full step 533.0 → 345.2 s (**1.54x**). Drift unchanged (321 → 304 / 5120 over; baseline gate passes, `p = 0.76`). | 4x H100 80 GB HBM3, request vs step mode (`max_num_seqs=16`), same host | [bench/before_after.md](bench/before_after.md) |
