@@ -108,7 +108,10 @@ def _timed(part):
             start = torch.cuda.Event(enable_timing=True)
             end = torch.cuda.Event(enable_timing=True)
             start.record()
-            result = original(self, *args, **kwargs)
+            if part == "step" and _profile_this_step():
+                result = _profile(lambda: original(self, *args, **kwargs), label)
+            else:
+                result = original(self, *args, **kwargs)
             end.record()
             _pending.append((label, start, end))
             if part == "decode":
@@ -121,6 +124,41 @@ def _timed(part):
         return method
 
     return make
+
+
+_steps_seen = 0
+
+
+def _profile_this_step():
+    global _steps_seen
+    _steps_seen += 1
+    return str(_steps_seen) == os.environ.get("CAPSTAN_PROFILE_ROLLOUT")
+
+
+# One batched denoise step under the profiler, by source line and by kernel name, written next to the phases.
+def _profile(fn, label):
+    import json
+
+    from capstan.attribution import profile_by_line
+
+    holder = []
+    total, rows, cats, kernels = profile_by_line(lambda: holder.append(fn()))
+    top = sorted(rows.items(), key=lambda kv: -kv[1][0])[:120]
+    res = {
+        "step": label,
+        "kernel_ms": round(total, 3),
+        "labelled_share": round(sum(cats.values()) / total, 4) if total else 0,
+        "categories": {k: round(v / total, 4) for k, v in sorted(cats.items(), key=lambda x: -x[1])},
+        "lines": [[src, op, cat, round(ms, 3), round(ms / total, 4), n] for (src, _, op, cat), (ms, n) in top],
+        "kernels": [
+            [name[:160], round(ms, 3), round(ms / total, 4), n]
+            for name, (ms, n) in sorted(kernels.items(), key=lambda kv: -kv[1][0])[:80]
+        ],
+    }
+    with open(os.path.join(os.environ["CAPSTAN_OUT"], f"rollout_kernels_{os.getpid()}.json"), "w") as f:
+        json.dump(res, f, indent=1)
+    logger.warning("capstan: profiled rollout %s step %s", label, _steps_seen)
+    return holder[0]
 
 
 def _patch_pipeline(pipeline):

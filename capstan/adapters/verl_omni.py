@@ -131,7 +131,7 @@ def _ray_init(original):
         runtime_env = dict(kwargs.get("runtime_env") or {})
         env_vars = dict(runtime_env.get("env_vars") or {})
         extra = {"CAPSTAN_OUT": os.environ["CAPSTAN_OUT"]}
-        for key in ("CAPSTAN_FAST_VAE", "CAPSTAN_FAST_TRAIN"):
+        for key in ("CAPSTAN_FAST_VAE", "CAPSTAN_FAST_TRAIN", "CAPSTAN_PROFILE_ROLLOUT"):
             if value := os.environ.get(key):
                 extra[key] = value
         runtime_env["env_vars"] = {**env_vars, **extra}
