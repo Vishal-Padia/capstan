@@ -1,16 +1,12 @@
 import argparse
 import importlib
 import json
-import re
-import traceback
-from collections import defaultdict
 
 import diffusers
 import torch
-from torch.autograd import DeviceType
-from torch.profiler import ProfilerActivity
-from torch.utils._python_dispatch import TorchDispatchMode
 from train_step import build, inputs
+
+from capstan.attribution import profile_by_line
 
 BLOCKS = (0, 30, 59)
 OUTS = ("encoder_hidden_states", "hidden_states")
@@ -80,59 +76,8 @@ def block_ms(block, args, kwargs, seeds, iters=10):
     return start.elapsed_time(end) / iters
 
 
-def frame(frames):
-    for path, line, code in reversed(frames):
-        if "/torch/" not in path and not path.endswith("elementwise.py"):
-            return f"{'/'.join(path.split('/')[-2:])}:{line} {(code or '').strip()[:90]}"
-    return "unattributed"
-
-
-def op_category(op):
-    if "flash" in op or "attention" in op:
-        return "attention"
-    if op in ("mm", "addmm", "bmm", "baddbmm"):
-        return "gemm"
-    if op in ("copy_", "_to_copy", "clone", "cat", "_unsafe_view", "contiguous"):
-        return "copy"
-    if "norm" in op:
-        return "norm"
-    return "elementwise"
-
-
-# Labels every aten op with the source line that issued it, as a profiler range. Backward ops have no Python
-# stack of their own, so they take the forward traceback anomaly mode stores on the autograd node running them.
-class Label(TorchDispatchMode):
-    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-        node = torch._C._current_autograd_node()
-        if node is not None:
-            tb = node.metadata.get("traceback_", [])
-            frames = [
-                (m[0], int(m[1]), m[2]) for m in re.findall(r'File "(.+?)", line (\d+), in .+?\n\s*(.*)', "".join(tb))
-            ]
-            phase = "bwd"
-        else:
-            frames = [(f.filename, f.lineno, f.line) for f in traceback.extract_stack()]
-            phase = "fwd"
-        op = func._overloadpacket.__name__
-        with torch.profiler.record_function(f"capstan|{phase}|{op}|{frame(frames)}"):
-            return func(*args, **(kwargs or {}))
-
-
 def attribute(block, args, kwargs, seeds):
-    with torch.profiler.profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
-        with torch.autograd.detect_anomaly(check_nan=False), Label():
-            run_block(block, args, kwargs, seeds)
-        torch.cuda.synchronize()
-    total = sum(e.self_device_time_total for e in prof.events() if e.device_type == DeviceType.CUDA) / 1e3
-    rows = defaultdict(lambda: [0.0, 0])
-    for e in prof.events():
-        if e.name.startswith("capstan|"):
-            _, phase, op, src = e.name.split("|", 3)
-            rows[(src, phase, op, op_category(op))][0] += e.device_time_total / 1e3
-            rows[(src, phase, op, op_category(op))][1] += 1
-    cats = defaultdict(float)
-    for (_, _, _, cat), (ms, _) in rows.items():
-        cats[cat] += ms
+    total, rows, cats, _ = profile_by_line(lambda: run_block(block, args, kwargs, seeds), backward=True)
     return total, rows, cats
 
 

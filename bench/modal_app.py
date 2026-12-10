@@ -647,6 +647,8 @@ PAIRS = {
         ("fsdp2-addmm", [*STEP_EAGER, FSDP2], ADDMM),
         ("fsdp2-compile", [*STEP_EAGER, FSDP2, "actor_rollout_ref.model.use_regional_compile=True"], {}),
     ],
+    # One training step with the 20th batched denoise step of each rollout worker profiled by line and kernel.
+    "rollout-kernels": [("step-eager", STEP_EAGER, {"CAPSTAN_PROFILE_ROLLOUT": "20", "SKIP": "0"})],
     # The fused arm runs first so a failure in the Ray workers shows within minutes.
     "qknorm": [
         ("fsdp2-addmm-qknorm", [*STEP_EAGER, FSDP2], {"CAPSTAN_FAST_TRAIN": "addmm,qknorm"}),
@@ -703,6 +705,7 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "fast-train-dry": lambda: dry.remote(name, True, "addmm"),
         "fast-train-pair": lambda: mixgrpo_pair.remote(name, steps, "fast-train"),
         "qknorm-pair": lambda: mixgrpo_pair.remote(name, steps, "qknorm"),
+        "rollout-kernels": lambda: mixgrpo_pair.remote(name, 1, "rollout-kernels"),
         "consistency": lambda: consistency.remote(name),
         "fp8-probe": lambda: fp8_probe.remote(name),
         "fp8-fine-probe": lambda: fp8_probe.remote(name, "fine"),
