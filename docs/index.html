@@ -241,7 +241,7 @@
     </header>
 
     <section id="results" style="margin-top: 0; padding-top: 0; border-top: none;">
-      <h2>First results</h2>
+      <h2>Results</h2>
       <p class="meta">
         Qwen-Image OCR LoRA · MixGRPO · <code>verl-omni 81f3b65</code> · Modal H100s · paired same-host 5-step runs.
       </p>
@@ -263,32 +263,31 @@
 
       <div class="chart-box">
         <div class="chart-head">
-          <strong>Step time: request mode vs batched step mode (max_num_seqs=16)</strong>
-          <span>4x H100 80 GB HBM3 · same host</span>
+          <strong>Step time: stock recipe vs Capstan's recommended config</strong>
+          <span>4x H100 80 GB HBM3 · same host · Dec 10, 2026</span>
         </div>
-        <svg viewBox="0 0 680 78" width="100%" role="img" aria-label="Paired step time: request mode 533s vs step mode 345s">
-          <text x="0" y="19" fill="currentColor" font-size="12" font-weight="600">Request</text>
-          <text x="616" y="19" fill="currentColor" font-size="12" font-family="ui-monospace, monospace">533 s</text>
-          <!-- 532.95 s -> 520 px (0.9757 px/s) from x=84 -->
-          <rect x="84" y="6" width="287.6" height="19" rx="2" fill="var(--c-rollout)"/>
-          <rect x="371.6" y="6" width="118.3" height="19" fill="var(--c-update)"/>
-          <rect x="489.9" y="6" width="70.6" height="19" fill="var(--c-reward)"/>
-          <rect x="560.5" y="6" width="43.5" height="19" rx="2" fill="var(--c-other)"/>
-          <text x="228" y="19" fill="#fff" font-size="11" text-anchor="middle" font-family="ui-monospace, monospace">295 s (55%)</text>
-
-          <text x="0" y="59" fill="currentColor" font-size="12" font-weight="600">Batched</text>
-          <text x="434" y="59" fill="currentColor" font-size="12" font-family="ui-monospace, monospace">345 s (1.54×)</text>
-          <rect x="84" y="46" width="101.8" height="19" rx="2" fill="var(--c-rollout)"/>
-          <rect x="185.8" y="46" width="117.0" height="19" fill="var(--c-update)"/>
-          <rect x="302.8" y="46" width="75.0" height="19" fill="var(--c-reward)"/>
-          <rect x="377.8" y="46" width="43.0" height="19" rx="2" fill="var(--c-other)"/>
-          <text x="135" y="59" fill="#fff" font-size="11" text-anchor="middle" font-family="ui-monospace, monospace">104 s</text>
+        <svg viewBox="0 0 680 78" width="100%" role="img" aria-label="Paired step time: stock 438s vs Capstan 255s">
+          <text x="0" y="19" fill="currentColor" font-size="12" font-weight="600">Stock</text>
+          <text x="616" y="19" fill="currentColor" font-size="12" font-family="ui-monospace, monospace">438 s</text>
+          <!-- 437.89 s -> 520 px (1.1875 px/s) from x=84 -->
+          <rect x="84" y="6" width="279.3" height="19" rx="2" fill="var(--c-rollout)"/>
+          <rect x="363.3" y="6" width="123.7" height="19" fill="var(--c-update)"/>
+          <rect x="487.0" y="6" width="70.4" height="19" fill="var(--c-reward)"/>
+          <rect x="557.4" y="6" width="46.6" height="19" rx="2" fill="var(--c-other)"/>
+          <text x="223.7" y="19" fill="#fff" font-size="11" text-anchor="middle" font-family="ui-monospace, monospace">235 s (54%)</text>
+          <text x="0" y="59" fill="currentColor" font-size="12" font-weight="600">Capstan</text>
+          <text x="398" y="59" fill="currentColor" font-size="12" font-family="ui-monospace, monospace">255 s (1.72×)</text>
+          <rect x="84" y="46" width="103.7" height="19" rx="2" fill="var(--c-rollout)"/>
+          <rect x="187.7" y="46" width="90.5" height="19" fill="var(--c-update)"/>
+          <rect x="278.1" y="46" width="69.5" height="19" fill="var(--c-reward)"/>
+          <rect x="347.7" y="46" width="39.1" height="19" rx="2" fill="var(--c-other)"/>
+          <text x="135.9" y="59" fill="#fff" font-size="11" text-anchor="middle" font-family="ui-monospace, monospace">87 s</text>
         </svg>
         <div class="legend">
           <span><i class="dot" style="background:var(--c-rollout)"></i>Rollout</span>
           <span><i class="dot" style="background:var(--c-update)"></i>Actor update</span>
           <span><i class="dot" style="background:var(--c-reward)"></i>Reward</span>
-          <span><i class="dot" style="background:var(--c-other)"></i>Recompute + LoRA sync</span>
+          <span><i class="dot" style="background:var(--c-other)"></i>Recompute + weight sync</span>
         </div>
       </div>
 
@@ -297,6 +296,8 @@
         <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/profile.md">profile</a> ·
         <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/drift.md">drift</a> ·
         <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/before_after.md">before/after</a> ·
+        <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/trainer.md">trainer</a> ·
+        <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/rollout.md">rollout</a> ·
         <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/consistency.md">consistency</a> ·
         <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/fp8.md">fp8 (rejected)</a> ·
         <a href="https://github.com/Vishal-Padia/capstan/blob/main/bench/wan22.md">wan 2.2 video</a>.
