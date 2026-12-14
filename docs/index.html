@@ -223,7 +223,7 @@
   <div class="wrap">
     <header>
       <div class="topbar">
-        <h1>capstan <span class="tag mono">v0.2.0</span></h1>
+        <h1>capstan <span class="tag mono">v0.3.0</span></h1>
         <nav>
           <a href="#results">Results</a>
           <a href="#roadmap">Roadmap</a>
@@ -248,12 +248,12 @@
 
       <div class="stats">
         <div class="stat">
-          <div class="stat-val">2.83×</div>
-          <div class="stat-label">faster rollout with batching (295 → 104 s; 1.54× full step), drift unchanged</div>
+          <div class="stat-val">1.72×</div>
+          <div class="stat-label">faster training step end to end, stock recipe → recommended config (438 → 255 s; rollout 2.69×), one host</div>
         </div>
         <div class="stat">
-          <div class="stat-val">3.2×</div>
-          <div class="stat-label">fewer drift failures with <code>enforce_eager=True</code> (6.6% → 2.05% over 1e-4), 0% speed cost</div>
+          <div class="stat-val">3.5×</div>
+          <div class="stat-label">fewer drift failures in that same run (6.9% → 2.0% over 1e-4); every speedup passes the drift gate</div>
         </div>
         <div class="stat">
           <div class="stat-val">1.19e-7</div>
@@ -307,11 +307,12 @@
       <h2>What exists &amp; what's next</h2>
       <div class="cols">
         <div>
-          <div class="col-title">Shipped (v0.2.1)</div>
+          <div class="col-title">Shipped (v0.3.0)</div>
           <ul>
             <li><strong>Generalized profiler</strong> for any <code>vllm-omni</code> diffusion pipeline + <code>verl-omni</code> v0 &amp; v1 trainers</li>
             <li><strong>Numerics check</strong>: per-element drift, batch invariance, and paired baseline gate (<code>capstan gate</code>)</li>
             <li><strong>Image (Qwen-Image)</strong>: 2.83× batched rollout, 3.2× fewer drift failures with <code>enforce_eager=True</code>, online per-tensor FP8 rejected (85× drift), upstream fix (<a href="https://github.com/verl-project/verl-omni/pull/907">verl-omni#907</a>)</li>
+            <li><strong>Image (Qwen-Image), v0.3.0</strong>: 1.72× end-to-end step; <code>CAPSTAN_FAST_TRAIN=addmm,qknorm</code> (1.48× then 1.17× update, bit-exact fused QK RMSNorm + RoPE Triton kernel), merged LoRA in rollout (1.13×), source-line kernel attribution for trainer and rollout</li>
             <li><strong>Video (Wan 2.2 5B)</strong>: baseline + FA3 + <code>CAPSTAN_FAST_VAE=bf16-compile</code> (1.39× decode, 0 drift) + 5.1× fewer drift failures with <code>enforce_eager=True</code></li>
           </ul>
         </div>
