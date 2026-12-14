@@ -1,5 +1,30 @@
 # Before and after
 
+## End to end: stock recipe → full Capstan config
+
+Both arms in **one container on one host**: 4x NVIDIA H100 80GB HBM3 (Modal, driver 620.70.06), verl-omni `81f3b65`, vllm-omni `6039984`, 5 training steps each, means over steps 3–5. Run on Dec 10, 2026 with `--job e2e-pair --name e2e-pair-1`; the gate was fixed before the run.
+
+- **Stock:** the MixGRPO Qwen-Image OCR LoRA recipe with no overrides.
+- **Capstan:** every change in the README's recommended config: `step_execution=True`, `max_num_seqs=16`, `enforce_eager=True`, `actor_rollout_ref.model.lora.merge=True`, `actor_rollout_ref.actor.strategy=fsdp2`, `CAPSTAN_FAST_TRAIN=addmm,qknorm`.
+
+| Phase | Stock | Capstan | Speedup |
+| --- | --- | --- | --- |
+| Rollout | 235.22 s | 87.29 s | **2.69x** |
+| Reward | 59.32 s | 58.56 s | |
+| Recompute | 28.83 s | 23.99 s | 1.20x |
+| Update | 104.14 s | 76.20 s | 1.37x |
+| Sync | 10.37 s | 8.90 s | 1.17x |
+| **Step** | 437.89 s | 254.95 s | **1.72x** |
+
+| | Over 1e-4 | Mean abs drift (step 2) | Max abs drift (step 2) |
+| --- | --- | --- | --- |
+| Stock | 354 / 5120 (6.9%) | 7.06e-05 | 1.23e-03 |
+| Capstan | 101 / 5120 (2.0%) | 4.43e-05 | 3.79e-04 |
+
+- **Baseline gate:** passes, `z = -12.13`. Capstan's config has **3.5x fewer** entries over the threshold, in line with the separate `enforce_eager=True` pair (340 → 105). Both arms still fail the absolute 99% bar.
+- **Reward** is the Qwen3-VL OCR scorer, which Capstan does not touch; it is now the second largest phase (23%).
+- The stock step here (438 s) is faster than in the batching run below (533 s) on a different host and date. Only ratios within one container are comparable.
+
 ## Batched rollout: request mode → step mode with `max_num_seqs=16`
 
 Both runs in **one container on one host**: 4x NVIDIA H100 80GB HBM3 (Modal, driver 620.70.06), verl-omni `81f3b65`, the stock MixGRPO Qwen-Image OCR LoRA recipe, the same seeded SDE windows. 5 training steps each, means over steps 3–5. Run on Nov 26, 2026 with `modal run bench/modal_app.py::run --job mixgrpo-pair --name paired`.
