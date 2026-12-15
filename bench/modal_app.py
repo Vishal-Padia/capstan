@@ -588,6 +588,9 @@ WAN22_FA3 = [
     "actor_rollout_ref.model.attn_backend=_flash_3_varlen_hub",
     "actor_rollout_ref.rollout.rollout_attn_backend=FLASH_ATTN_3_HUB",
 ]
+WAN22_REC = [*WAN22_FA3, "actor_rollout_ref.rollout.enforce_eager=True"]
+WAN22_REC_ENV = {"CAPSTAN_FAST_VAE": "bf16-compile"}
+CFG_BATCH = "+actor_rollout_ref.rollout.engine_kwargs.vllm_omni.enable_cfg_batching=True"
 WAN22_PAIRS = {
     "fa3": [
         ("sdpa", [], {}),
@@ -600,6 +603,10 @@ WAN22_PAIRS = {
     "vae": [
         ("fa3-fp32vae", WAN22_FA3, {}),
         ("fa3-bf16vae", WAN22_FA3, {"CAPSTAN_FAST_VAE": "bf16-compile"}),
+    ],
+    "cfg": [
+        ("cfg-seq", WAN22_REC, WAN22_REC_ENV),
+        ("cfg-batch", [*WAN22_REC, CFG_BATCH], WAN22_REC_ENV),
     ],
 }
 
@@ -710,6 +717,7 @@ def run(job: str, name: str = "", steps: int = 5, step_mode: bool = False):
         "wan22-fa3-pair": lambda: wan22_pair.remote(name, steps, "fa3"),
         "wan22-eager-pair": lambda: wan22_pair.remote(name, steps, "eager"),
         "wan22-vae-pair": lambda: wan22_pair.remote(name, steps, "vae"),
+        "wan22-cfg-pair": lambda: wan22_pair.remote(name, steps, "cfg"),
         "wan22-vae-probe": lambda: wan22_vae_probe.remote(name),
         "mixgrpo-pair": lambda: mixgrpo_pair.remote(name, steps),
         "eager-pair": lambda: mixgrpo_pair.remote(name, steps, "eager"),

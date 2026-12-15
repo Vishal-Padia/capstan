@@ -149,3 +149,23 @@ The change is one override: `actor_rollout_ref.rollout.enforce_eager=True`.
 - **Baseline gate** (`capstan gate`): **passed**, `857 → 167` of `2560` over, `z = −24.11`, `p = 1`.
 
 **Recommended Wan 2.2 rollout config:** `actor_rollout_ref.model.attn_backend=_flash_3_varlen_hub`, `actor_rollout_ref.rollout.rollout_attn_backend=FLASH_ATTN_3_HUB`, `actor_rollout_ref.rollout.enforce_eager=True`, `CAPSTAN_FAST_VAE=bf16-compile`.
+
+## Paired: CFG batching (`enable_cfg_batching`, one host)
+
+Both halves in **one container on one host**: 4x NVIDIA H100 (80 GB, Modal, driver `620.70.10`, 48 logical CPUs, PCIe Gen 5 x16), `verl-omni` `81f3b65`, 5 steps each, profile averaged over steps 3–5. Run on Dec 15, 2026 with the `wan22-cfg-pair` job in `bench/modal_app.py` (name `wan22-cfg-pair-1`). Both halves use the recommended config above.
+
+The change is one override: `+actor_rollout_ref.rollout.engine_kwargs.vllm_omni.enable_cfg_batching=True`, which runs the positive and negative CFG branches as one batch-2 forward.
+
+| Measure | Before (sequential CFG) | After (batched CFG) |
+| --- | --- | --- |
+| Step time (s) | 317.11 | 317.54 (+0.1%) |
+| Rollout time per step (s) | 161.53 | 159.22 (−1.4%) |
+| DiT forwards (ODE + SDE, GPU-s) | 306.92 (246.07 + 60.85) | 288.38 (231.91 + 56.47) |
+| Video VAE decode (GPU-s) | 136.69 | 140.58 |
+| Recompute / update / sync (s) | 29.57 / 95.67 / 9.91 | 30.89 / 97.12 / 10.05 |
+| Per-element mean abs drift | 5.05e-05 | 5.10e-05 |
+| Entries over the drift threshold | 169 of 2560 (6.6%, fail) | 177 of 2560 (6.9%, fail) |
+
+- **Speed:** batching trims DiT GPU time by 6.0%, but it barely shows in rollout (−1.4%) and is gone by the step. Each rollout engine still serves one request at a time (the verl-omni DanceGRPO Wan adapter clamps `max_num_seqs` to 1), and VAE decode is untouched.
+- **Baseline gate** (`capstan gate`): **passed**, `169 → 177` of `2560` over, `z = 0.45`, `p = 0.328`.
+- **Not recommended:** no measurable step speedup. The larger lever is request batching, which needs a batched `forward` in the verl-omni adapter.
